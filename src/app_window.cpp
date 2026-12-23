@@ -34,16 +34,9 @@ AppWindow::~AppWindow() {
         SecureZeroMemory(m_passwordInput.data(), m_passwordInput.capacity() * sizeof(wchar_t));
         m_passwordInput.clear();
     }
-    if (m_settingsController.Get().keepRecentHistory) {
-        for (size_t i = 0; i < m_tabController.GetTabCount(); ++i) {
-            const auto* tab = m_tabController.GetTab(i);
-            if (tab && tab->document.IsLoaded() && !tab->document.GetFilePath().empty()) {
-                m_recentController.UpdateLastPage(tab->document.GetFilePath(), tab->currentPage);
-            }
-        }
-        m_recentController.SaveToRegistry();
+    if (!m_sessionPersisted) {
+        PersistOpenTabsState();
     }
-    m_settingsController.SaveToRegistry();
 
     m_cancelBakingPdf = true;
     if (m_bakePdfThread.joinable()) {
@@ -120,6 +113,22 @@ bool AppWindow::Create(HINSTANCE hInstance, int nCmdShow, const std::wstring& in
     ApplySettingsToSession();
     if (m_settingsController.Get().keepRecentHistory) {
         m_recentController.LoadFromRegistry();
+    }
+
+    if (m_settingsController.Get().restoreOpenTabs) {
+        std::vector<std::wstring> sessionPaths;
+        size_t savedActiveIdx = 0;
+        if (m_recentController.LoadSessionTabs(sessionPaths, savedActiveIdx)) {
+            for (const auto& sPath : sessionPaths) {
+                if (GetFileAttributesW(sPath.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                    OpenTab(sPath);
+                }
+            }
+            if (initialFile.empty() && !m_tabController.IsEmpty() && savedActiveIdx < m_tabController.GetTabCount()) {
+                m_tabController.SelectTab(savedActiveIdx);
+                OnActiveTabChanged();
+            }
+        }
     }
 
     if (!initialFile.empty()) {
@@ -349,7 +358,7 @@ LRESULT AppWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                         GoToPage(nextPage);
                         auto pageText = GetOrExtractPageText(pTab, nextPage);
                         if (pageText && !pageText->hasDigitalText && pageText->fullText.empty()) {
-                            auto engines = CreateBilingualOcrEngines();
+                            auto engines = CreateBilingualOcrEngines(m_settingsController.Get().ocrLanguage);
                             if (engines.IsValid()) {
                                 auto page = pTab->document.GetPage(nextPage);
                                 auto pSize = pTab->document.GetPageSize(nextPage);
@@ -578,16 +587,7 @@ LRESULT AppWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
 
     case WM_ENDSESSION:
         if (wParam) {
-            if (m_settingsController.Get().keepRecentHistory) {
-                for (size_t i = 0; i < m_tabController.GetTabCount(); ++i) {
-                    const auto* tab = m_tabController.GetTab(i);
-                    if (tab && tab->document.IsLoaded() && !tab->document.GetFilePath().empty()) {
-                        m_recentController.UpdateLastPage(tab->document.GetFilePath(), tab->currentPage);
-                    }
-                }
-                m_recentController.SaveToRegistry();
-            }
-            m_settingsController.SaveToRegistry();
+            PersistOpenTabsState();
         }
         return 0;
 
@@ -602,16 +602,8 @@ LRESULT AppWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         break;
 
     case WM_DESTROY:
-        if (m_settingsController.Get().keepRecentHistory) {
-            for (size_t i = 0; i < m_tabController.GetTabCount(); ++i) {
-                const auto* tab = m_tabController.GetTab(i);
-                if (tab && tab->document.IsLoaded() && !tab->document.GetFilePath().empty()) {
-                    m_recentController.UpdateLastPage(tab->document.GetFilePath(), tab->currentPage);
-                }
-            }
-            m_recentController.SaveToRegistry();
-        }
-        m_settingsController.SaveToRegistry();
+        PersistOpenTabsState();
+        m_sessionPersisted = true;
         m_renderer.Cleanup();
         PostQuitMessage(0);
         return 0;
@@ -1661,22 +1653,22 @@ bool AppWindow::HandleModalKeyDown(WPARAM wParam, bool isCtrlDown, bool isShiftD
         if (wParam == VK_ESCAPE || wParam == VK_RETURN || (wParam == VK_OEM_COMMA && isCtrlDown)) {
             CloseOptionsOverlay();
             return true;
-        } else if (wParam >= '1' && wParam <= '3' && !isCtrlDown) {
+        } else if (wParam >= '1' && wParam <= '4' && !isCtrlDown) {
             m_optionsActiveCategory = (int)(wParam - '1');
             Render();
             return true;
         } else if (wParam == VK_TAB) {
             m_optionsActiveCategory = isShiftDown
-                ? ((m_optionsActiveCategory + 2) % 3)
-                : ((m_optionsActiveCategory + 1) % 3);
+                ? ((m_optionsActiveCategory + 3) % 4)
+                : ((m_optionsActiveCategory + 1) % 4);
             Render();
             return true;
         } else if (wParam == VK_LEFT) {
-            m_optionsActiveCategory = (m_optionsActiveCategory + 2) % 3;
+            m_optionsActiveCategory = (m_optionsActiveCategory + 3) % 4;
             Render();
             return true;
         } else if (wParam == VK_RIGHT) {
-            m_optionsActiveCategory = (m_optionsActiveCategory + 1) % 3;
+            m_optionsActiveCategory = (m_optionsActiveCategory + 1) % 4;
             Render();
             return true;
         }
@@ -2347,16 +2339,28 @@ void AppWindow::OpenTab(const std::wstring& path) {
     PdfLoadStatus status = m_tabController.OpenTabWithPassword(path, m_hwnd, resolvedPath, alreadyOpen, L"");
     if (status == PdfLoadStatus::Success) {
         auto* pTab = GetActiveTab();
-        if (pTab && !alreadyOpen && m_settingsController.Get().rememberLastPage) {
-            for (const auto& item : m_recentController.GetItems()) {
-                if (_wcsicmp(item.filePath.c_str(), resolvedPath.c_str()) == 0) {
-                    if (item.lastPage > 0 && item.lastPage < pTab->document.GetPageCount()) {
-                        pTab->currentPage = item.lastPage;
-                        if (pTab->continuousScroll) {
-                            pTab->scrollY = GetPageYOffset(pTab, pTab->currentPage) - 24.0f;
+        if (pTab && !alreadyOpen) {
+            const auto& settings = m_settingsController.Get();
+            if (settings.rememberLastPage || settings.rememberPageRotations) {
+                for (const auto& item : m_recentController.GetItems()) {
+                    if (_wcsicmp(item.filePath.c_str(), resolvedPath.c_str()) == 0) {
+                        uint32_t pageCount = pTab->document.GetPageCount();
+                        if (settings.rememberPageRotations && !item.pageRotations.empty() && pageCount > 0) {
+                            pTab->pageRotations.assign(pageCount, 0u);
+                            size_t copyCount = (std::min)(item.pageRotations.size(), static_cast<size_t>(pageCount));
+                            for (size_t pi = 0; pi < copyCount; ++pi) {
+                                pTab->pageRotations[pi] = RotationUtils::NormalizeQuarterTurns(item.pageRotations[pi]);
+                            }
+                            RecalculateLayout();
                         }
+                        if (settings.rememberLastPage && item.lastPage > 0 && item.lastPage < pageCount) {
+                            pTab->currentPage = item.lastPage;
+                            if (pTab->continuousScroll) {
+                                pTab->scrollY = GetPageYOffset(pTab, pTab->currentPage) - 24.0f;
+                            }
+                        }
+                        break;
                     }
-                    break;
                 }
             }
         }
@@ -2408,8 +2412,18 @@ void AppWindow::OpenRecentFile(size_t index) {
     if (status == PdfLoadStatus::Success) {
         m_renderer.InvalidatePageCache();
         auto* pTab = GetActiveTab();
-        if (pTab && !alreadyOpen && item.lastPage > 0 && m_settingsController.Get().rememberLastPage) {
-            if (item.lastPage < pTab->document.GetPageCount()) {
+        if (pTab && !alreadyOpen) {
+            const auto& settings = m_settingsController.Get();
+            uint32_t pageCount = pTab->document.GetPageCount();
+            if (settings.rememberPageRotations && !item.pageRotations.empty() && pageCount > 0) {
+                pTab->pageRotations.assign(pageCount, 0u);
+                size_t copyCount = (std::min)(item.pageRotations.size(), static_cast<size_t>(pageCount));
+                for (size_t pi = 0; pi < copyCount; ++pi) {
+                    pTab->pageRotations[pi] = RotationUtils::NormalizeQuarterTurns(item.pageRotations[pi]);
+                }
+                RecalculateLayout();
+            }
+            if (item.lastPage > 0 && settings.rememberLastPage && item.lastPage < pageCount) {
                 GoToPage(item.lastPage);
             }
         }
@@ -2611,8 +2625,47 @@ void AppWindow::RecordClosedTab(const DocumentTab& tab) {
         info.continuousScroll = tab.continuousScroll;
         info.pageRotations = tab.pageRotations;
         m_recentController.PushClosedTab(info);
-        m_recentController.UpdateLastPage(tab.document.GetFilePath(), tab.currentPage);
+        if (m_settingsController.Get().keepRecentHistory) {
+            m_recentController.UpdateLastPage(tab.document.GetFilePath(), tab.currentPage);
+            if (m_settingsController.Get().rememberPageRotations) {
+                m_recentController.UpdatePageRotations(tab.document.GetFilePath(), tab.pageRotations);
+            }
+        }
     }
+}
+
+void AppWindow::PersistOpenTabsState() {
+    const auto& s = m_settingsController.Get();
+    if (s.keepRecentHistory) {
+        for (size_t i = 0; i < m_tabController.GetTabCount(); ++i) {
+            const auto* tab = m_tabController.GetTab(i);
+            if (tab && tab->document.IsLoaded() && !tab->document.GetFilePath().empty()) {
+                m_recentController.UpdateLastPage(tab->document.GetFilePath(), tab->currentPage);
+                if (s.rememberPageRotations) {
+                    m_recentController.UpdatePageRotations(tab->document.GetFilePath(), tab->pageRotations);
+                }
+            }
+        }
+        m_recentController.SaveToRegistry();
+    }
+
+    if (s.restoreOpenTabs) {
+        std::vector<std::wstring> openPaths;
+        size_t activeIdx = m_tabController.GetActiveIndex();
+        size_t remappedActive = 0;
+        for (size_t i = 0; i < m_tabController.GetTabCount(); ++i) {
+            const auto* tab = m_tabController.GetTab(i);
+            if (tab && tab->document.IsLoaded() && !tab->document.GetFilePath().empty()) {
+                if (i == activeIdx) remappedActive = openPaths.size();
+                openPaths.push_back(tab->document.GetFilePath());
+            }
+        }
+        m_recentController.SaveSessionTabs(openPaths, remappedActive);
+    } else {
+        m_recentController.ClearSessionTabs();
+    }
+
+    m_settingsController.SaveToRegistry();
 }
 
 void AppWindow::OnActiveTabChanged() {
@@ -2879,12 +2932,20 @@ void AppWindow::OpenPrintPreview() {
     PrintPreviewController::EnumerateSystemPrinters(printers, defaultIdx);
 
     m_renderer.InvalidatePrintPreviewCache();
+    const auto& settings = m_settingsController.Get();
+    PrintPreviewDefaults printDefaults;
+    printDefaults.paperPresetIdx = static_cast<int>(settings.defaultPrintPaper);
+    printDefaults.orientation = settings.defaultPrintOrientation;
+    printDefaults.scaleMode = settings.defaultPrintScale;
+    printDefaults.marginMode = settings.defaultPrintMargins;
+    printDefaults.colorMode = settings.defaultPrintColor;
     m_printPreviewController.Open(
         pTab->document.GetFileName(),
         pTab->document.GetPageCount(),
         pTab->currentPage,
         printers,
-        defaultIdx
+        defaultIdx,
+        printDefaults
     );
     Render();
 }
@@ -4084,11 +4145,12 @@ void AppWindow::StartBakingSearchablePdf(const std::wstring& targetPath, bool ov
     std::wstring srcPath = pTab->document.GetFilePath();
     uint32_t totalPages = pTab->document.GetPageCount();
     std::vector<uint8_t> pageRotations = pTab->pageRotations;
+    OcrLanguagePreference ocrLang = m_settingsController.Get().ocrLanguage;
     HWND hwnd = m_hwnd;
 
     ShowToast(L"Processing searchable PDF...");
 
-    m_bakePdfThread = std::thread([this, hwnd, srcPath, targetPath, overwriteOriginal, totalPages, pageRotations]() {
+    m_bakePdfThread = std::thread([this, hwnd, srcPath, targetPath, overwriteOriginal, totalPages, pageRotations, ocrLang]() {
         try {
             winrt::init_apartment(winrt::apartment_type::multi_threaded);
         } catch (const winrt::hresult_error& ex) {
@@ -4130,7 +4192,7 @@ void AppWindow::StartBakingSearchablePdf(const std::wstring& targetPath, bool ov
                         doc = nullptr;
                     }
 
-                    ocrEngines = CreateBilingualOcrEngines();
+                    ocrEngines = CreateBilingualOcrEngines(ocrLang);
                 }
 
                 if (!ocrEngines.IsValid() || !doc) {
@@ -5315,6 +5377,8 @@ OptionsOverlayRenderInfo AppWindow::GetOptionsInfo() const {
     info.activeCategory = m_optionsActiveCategory;
     info.hoveredId = m_optionsHoveredId;
     info.recentCount = m_recentController.GetCount();
+    info.dictEntryCount = m_selectionController.GetDictEngine().GetEntryCount();
+    info.userTermCount = m_selectionController.GetDictEngine().GetUserTermCount();
     info.settings = m_settingsController.Get();
     return info;
 }
@@ -5383,6 +5447,8 @@ void AppWindow::ApplySettingsToSession() {
     m_tabController.SetDefaultViewSettings(defZoom, s.defaultContinuous);
     m_renderer.SetPageTheme(s.pageTheme);
     m_readAloudController.SetRate(s.defaultTtsRate);
+    m_laserColor = static_cast<LaserColor>((s.defaultLaserColor <= 3) ? s.defaultLaserColor : 0);
+    m_searchController.SetOcrLanguage(s.ocrLanguage);
 }
 
 void AppWindow::SyncSettingsWithActiveTab() {
@@ -5427,6 +5493,7 @@ void AppWindow::HandleOptionsClick(int hitId) {
 
     case OPT_HIT_TAB_VIEW:
     case OPT_HIT_TAB_TOOLS:
+    case OPT_HIT_TAB_PRINT:
     case OPT_HIT_TAB_SYSTEM:
         m_optionsActiveCategory = hitId - OPT_HIT_TAB_VIEW;
         Render();
@@ -5482,6 +5549,21 @@ void AppWindow::HandleOptionsClick(int hitId) {
         Render();
         return;
 
+    case OPT_HIT_RESTORE_TABS:
+        s.restoreOpenTabs = !s.restoreOpenTabs;
+        if (!s.restoreOpenTabs) {
+            m_recentController.ClearSessionTabs();
+        }
+        m_settingsController.SaveToRegistry();
+        Render();
+        return;
+
+    case OPT_HIT_REMEMBER_ROTATIONS:
+        s.rememberPageRotations = !s.rememberPageRotations;
+        m_settingsController.SaveToRegistry();
+        Render();
+        return;
+
     // Tab 1: Selection & Speech
     case OPT_HIT_DBLCLK_LOOKUP:
         s.doubleClickLookup = !s.doubleClickLookup;
@@ -5501,13 +5583,73 @@ void AppWindow::HandleOptionsClick(int hitId) {
     case OPT_HIT_TTS_150X: s.defaultTtsRate = 2;  ApplySettingsToSession(); m_settingsController.SaveToRegistry(); Render(); return;
     case OPT_HIT_TTS_200X: s.defaultTtsRate = 4;  ApplySettingsToSession(); m_settingsController.SaveToRegistry(); Render(); return;
 
+    case OPT_HIT_LASER_RED:
+    case OPT_HIT_LASER_GREEN:
+    case OPT_HIT_LASER_CYAN:
+    case OPT_HIT_LASER_GOLD:
+        s.defaultLaserColor = static_cast<uint32_t>(hitId - OPT_HIT_LASER_RED);
+        ApplySettingsToSession();
+        m_settingsController.SaveToRegistry();
+        Render();
+        return;
+
     case OPT_HIT_AUTO_OCR:
         s.autoOcrSearch = !s.autoOcrSearch;
         m_settingsController.SaveToRegistry();
         Render();
         return;
 
-    // Tab 2: System & Privacy
+    // Tab 2: Print & OCR
+    case OPT_HIT_PRINT_PAPER_A4:
+    case OPT_HIT_PRINT_PAPER_LETTER:
+    case OPT_HIT_PRINT_PAPER_LEGAL:
+    case OPT_HIT_PRINT_PAPER_A3:
+    case OPT_HIT_PRINT_PAPER_A5:
+        s.defaultPrintPaper = static_cast<uint32_t>(hitId - OPT_HIT_PRINT_PAPER_A4);
+        m_settingsController.SaveToRegistry();
+        Render();
+        return;
+
+    case OPT_HIT_PRINT_ORIENT_AUTO:
+    case OPT_HIT_PRINT_ORIENT_PORT:
+    case OPT_HIT_PRINT_ORIENT_LAND:
+        s.defaultPrintOrientation = static_cast<PrintUtils::PrintOrientationMode>(hitId - OPT_HIT_PRINT_ORIENT_AUTO);
+        m_settingsController.SaveToRegistry();
+        Render();
+        return;
+
+    case OPT_HIT_PRINT_SCALE_FIT:
+    case OPT_HIT_PRINT_SCALE_ACTUAL:
+        s.defaultPrintScale = static_cast<PrintUtils::PrintScaleMode>(hitId - OPT_HIT_PRINT_SCALE_FIT);
+        m_settingsController.SaveToRegistry();
+        Render();
+        return;
+
+    case OPT_HIT_PRINT_MARGIN_NONE:
+    case OPT_HIT_PRINT_MARGIN_NARROW:
+    case OPT_HIT_PRINT_MARGIN_NORMAL:
+        s.defaultPrintMargins = static_cast<PrintUtils::PrintMarginMode>(hitId - OPT_HIT_PRINT_MARGIN_NONE);
+        m_settingsController.SaveToRegistry();
+        Render();
+        return;
+
+    case OPT_HIT_PRINT_COLOR_ORIG:
+    case OPT_HIT_PRINT_COLOR_GRAY:
+        s.defaultPrintColor = static_cast<PrintUtils::PrintColorMode>(hitId - OPT_HIT_PRINT_COLOR_ORIG);
+        m_settingsController.SaveToRegistry();
+        Render();
+        return;
+
+    case OPT_HIT_OCR_LANG_AUTO:
+    case OPT_HIT_OCR_LANG_AR:
+    case OPT_HIT_OCR_LANG_EN:
+        s.ocrLanguage = static_cast<OcrLanguagePreference>(hitId - OPT_HIT_OCR_LANG_AUTO);
+        ApplySettingsToSession();
+        m_settingsController.SaveToRegistry();
+        Render();
+        return;
+
+    // Tab 3: System & Privacy
     case OPT_HIT_SET_DEFAULT:
         RegisterShellAssociations();
         ShellExecuteW(nullptr, L"open", L"ms-settings:defaultapps", nullptr, nullptr, SW_SHOWNORMAL);
@@ -5535,6 +5677,43 @@ void AppWindow::HandleOptionsClick(int hitId) {
         ShowToast(L"Recent files history cleared");
         Render();
         return;
+
+    case OPT_HIT_DICT_OPEN_USER: {
+        std::wstring userTermsPath = DictionaryEngine::FindUserTermsFile();
+        if (userTermsPath.empty()) {
+            userTermsPath = DictionaryEngine::GetDefaultUserTermsPath();
+            std::wstring dir = PathUtils::GetDirectory(userTermsPath);
+            if (!dir.empty()) CreateDirectoryW(dir.c_str(), nullptr);
+            HANDLE hFile = CreateFileW(userTermsPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (hFile != INVALID_HANDLE_VALUE) {
+                static const char kTemplate[] =
+                    "# LightPDF Custom User Lexicon\r\n"
+                    "# Format: English Term = Arabic Translation\r\n"
+                    "# Optional category tag: Term = Arabic Translation | <category>\r\n"
+                    "# Categories: general, arch, net, ai, sec, academic, qa, algo\r\n"
+                    "# Lines starting with '#' are ignored (terms like C# / F# are preserved).\r\n\r\n";
+                DWORD written = 0;
+                WriteFile(hFile, kTemplate, static_cast<DWORD>(sizeof(kTemplate) - 1), &written, nullptr);
+                CloseHandle(hFile);
+            }
+        }
+        ShellExecuteW(m_hwnd, L"open", userTermsPath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        ShowToast(L"Opened dict\\user_terms.txt \x2014 click Reload after saving");
+        Render();
+        return;
+    }
+
+    case OPT_HIT_DICT_RELOAD_USER: {
+        bool ok = m_selectionController.GetDictEngine().ReloadUserTerms();
+        if (ok) {
+            size_t count = m_selectionController.GetDictEngine().GetUserTermCount();
+            ShowToast(L"Reloaded " + std::to_wstring(count) + L" custom dictionary term(s)");
+        } else {
+            ShowToast(L"Custom dictionary file not found (dict\\user_terms.txt)");
+        }
+        Render();
+        return;
+    }
 
     default:
         break;
@@ -5663,16 +5842,24 @@ bool AppWindow::TriggerDictionaryLookup(const std::wstring& query, const D2D1_RE
         return false;
     }
 
-    float dipScale = 96.0f / m_renderer.GetDpi();
-    float dipWidth = (float)m_renderer.GetWidth() * dipScale;
-    float dipHeight = (float)m_renderer.GetHeight() * dipScale;
     float topOffset = GetTopOffset();
 
-    if (m_selectionController.TriggerDictionaryLookup(query, anchorRect, dipWidth, dipHeight, m_renderer.GetDpi(), topOffset)) {
+    // Pass physical pixel dimensions; SelectionController converts to DIPs using dpi.
+    if (m_selectionController.TriggerDictionaryLookup(query, anchorRect, (float)m_renderer.GetWidth(), (float)m_renderer.GetHeight(), m_renderer.GetDpi(), topOffset)) {
         Render();
         return true;
     } else {
-        ShowToast(L"No dictionary entry found for \"" + query + L"\"");
+        auto suggestions = m_selectionController.GetDictEngine().Suggest(query, 3);
+        if (!suggestions.empty()) {
+            std::wstring hint;
+            for (size_t i = 0; i < suggestions.size(); ++i) {
+                if (i > 0) hint += L", ";
+                hint += suggestions[i];
+            }
+            ShowToast(L"No entry for \"" + query + L"\" \x2014 try: " + hint);
+        } else {
+            ShowToast(L"No dictionary entry found for \"" + query + L"\"");
+        }
         return false;
     }
 }
@@ -5717,7 +5904,7 @@ void AppWindow::ToggleReadAloud() {
 
     auto pageText = GetOrExtractPageText(pTab, pTab->currentPage);
     if (pageText && !pageText->hasDigitalText && pageText->fullText.empty()) {
-        auto engines = CreateBilingualOcrEngines();
+        auto engines = CreateBilingualOcrEngines(m_settingsController.Get().ocrLanguage);
         if (engines.IsValid()) {
             ShowToast(L"Extracting text via OCR...");
             auto page = pTab->document.GetPage(pTab->currentPage);
@@ -6359,6 +6546,9 @@ void AppWindow::RotateCurrentPage(int deltaQuarterTurns) {
     }
 
     uint8_t newTurns = m_tabController.RotatePage(pTab, anchorPage, deltaQuarterTurns);
+    if (m_settingsController.Get().keepRecentHistory && m_settingsController.Get().rememberPageRotations) {
+        m_recentController.UpdatePageRotations(pTab->document.GetFilePath(), pTab->pageRotations);
+    }
     EvictStaleOcrCacheForTab(pTab);
     InvalidateSearchHighlights();
 
@@ -6395,6 +6585,9 @@ void AppWindow::RotateAllPages(int deltaQuarterTurns) {
     }
 
     m_tabController.RotateAllPages(pTab, deltaQuarterTurns);
+    if (m_settingsController.Get().keepRecentHistory && m_settingsController.Get().rememberPageRotations) {
+        m_recentController.UpdatePageRotations(pTab->document.GetFilePath(), pTab->pageRotations);
+    }
     EvictStaleOcrCacheForTab(pTab);
     InvalidateSearchHighlights();
 
@@ -6426,6 +6619,9 @@ void AppWindow::ResetRotation() {
     }
 
     m_tabController.ResetAllRotations(pTab);
+    if (m_settingsController.Get().keepRecentHistory && m_settingsController.Get().rememberPageRotations) {
+        m_recentController.UpdatePageRotations(pTab->document.GetFilePath(), pTab->pageRotations);
+    }
     EvictStaleOcrCacheForTab(pTab);
     InvalidateSearchHighlights();
 

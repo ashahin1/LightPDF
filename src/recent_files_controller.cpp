@@ -66,6 +66,14 @@ void RecentFilesController::LoadFromRegistry() {
                     return _wcsicmp(existing.filePath.c_str(), item.filePath.c_str()) == 0;
                 });
                 if (it == m_items.end() && !item.filePath.empty()) {
+                    wchar_t rotName[32] = { 0 };
+                    swprintf_s(rotName, L"Rot_%u", i);
+                    wchar_t rotBuf[2048] = { 0 };
+                    DWORD rotBytes = sizeof(rotBuf);
+                    DWORD rotType = REG_SZ;
+                    if (RegQueryValueExW(hKey, rotName, nullptr, &rotType, reinterpret_cast<LPBYTE>(rotBuf), &rotBytes) == ERROR_SUCCESS && rotType == REG_SZ) {
+                        item.pageRotations = DeserializeRotations(rotBuf, item.totalPages);
+                    }
                     m_items.push_back(std::move(item));
                 }
             }
@@ -101,6 +109,16 @@ void RecentFilesController::SaveToRegistry() const {
 
         DWORD byteSize = static_cast<DWORD>((wcslen(payload) + 1) * sizeof(wchar_t));
         RegSetValueExW(hKey, valueName, 0, REG_SZ, reinterpret_cast<const BYTE*>(payload), byteSize);
+
+        wchar_t rotName[32] = { 0 };
+        swprintf_s(rotName, L"Rot_%u", i);
+        std::wstring rotStr = SerializeRotations(item.pageRotations);
+        if (!rotStr.empty()) {
+            DWORD rotBytes = static_cast<DWORD>((rotStr.size() + 1) * sizeof(wchar_t));
+            RegSetValueExW(hKey, rotName, 0, REG_SZ, reinterpret_cast<const BYTE*>(rotStr.c_str()), rotBytes);
+        } else {
+            RegDeleteValueW(hKey, rotName);
+        }
     }
 
     // Clean up any stale trailing slots beyond current count
@@ -108,6 +126,9 @@ void RecentFilesController::SaveToRegistry() const {
         wchar_t valueName[32] = { 0 };
         swprintf_s(valueName, L"Slot_%u", i);
         RegDeleteValueW(hKey, valueName);
+        wchar_t rotName[32] = { 0 };
+        swprintf_s(rotName, L"Rot_%u", i);
+        RegDeleteValueW(hKey, rotName);
     }
 
     RegCloseKey(hKey);
@@ -167,6 +188,167 @@ void RecentFilesController::UpdateLastPage(const std::wstring& path, uint32_t la
     }
 }
 
+void RecentFilesController::UpdatePageRotations(const std::wstring& path, const std::vector<uint8_t>& rotations) {
+    std::wstring normalized = NormalizePath(path);
+    if (normalized.empty()) return;
+
+    auto it = std::find_if(m_items.begin(), m_items.end(), [&](const RecentFileItem& item) {
+        return _wcsicmp(item.filePath.c_str(), normalized.c_str()) == 0;
+    });
+
+    if (it != m_items.end()) {
+        bool anyNonZero = false;
+        std::vector<uint8_t> norm;
+        norm.reserve(rotations.size());
+        for (uint8_t r : rotations) {
+            uint8_t nr = RotationUtils::NormalizeQuarterTurns(static_cast<int>(r));
+            if (nr != 0) anyNonZero = true;
+            norm.push_back(nr);
+        }
+        it->pageRotations = anyNonZero ? std::move(norm) : std::vector<uint8_t>{};
+        SaveToRegistry();
+    }
+}
+
+std::wstring RecentFilesController::SerializeRotations(const std::vector<uint8_t>& rotations) {
+    std::wstring out;
+    constexpr size_t kMaxEncodedChars = 2000;
+    for (size_t i = 0; i < rotations.size(); ++i) {
+        uint8_t nr = RotationUtils::NormalizeQuarterTurns(static_cast<int>(rotations[i]));
+        if (nr == 0) continue;
+        std::wstring pair = std::to_wstring(i) + L":" + std::to_wstring(nr);
+        if (!out.empty()) pair = L"," + pair;
+        if (out.size() + pair.size() > kMaxEncodedChars) break;
+        out += pair;
+    }
+    return out;
+}
+
+std::vector<uint8_t> RecentFilesController::DeserializeRotations(const std::wstring& encoded, uint32_t totalPages) {
+    std::vector<std::pair<uint32_t, uint8_t>> parsed;
+    uint32_t maxPage = 0;
+    size_t pos = 0;
+    while (pos < encoded.size()) {
+        size_t comma = encoded.find(L',', pos);
+        std::wstring token = (comma == std::wstring::npos) ? encoded.substr(pos) : encoded.substr(pos, comma - pos);
+        pos = (comma == std::wstring::npos) ? encoded.size() : (comma + 1);
+
+        size_t colon = token.find(L':');
+        if (colon == std::wstring::npos || colon == 0 || colon + 1 >= token.size()) continue;
+        wchar_t* endP = nullptr;
+        unsigned long pageIdx = wcstoul(token.substr(0, colon).c_str(), &endP, 10);
+        if (endP == token.c_str() || *endP != L'\0') continue;
+        wchar_t* endT = nullptr;
+        unsigned long turns = wcstoul(token.substr(colon + 1).c_str(), &endT, 10);
+        if (endT == token.c_str() + colon + 1 || *endT != L'\0') continue;
+
+        uint8_t nr = RotationUtils::NormalizeQuarterTurns(static_cast<int>(turns));
+        if (nr == 0) continue;
+        if (totalPages > 0 && pageIdx >= totalPages) continue;
+        if (pageIdx > maxPage) maxPage = static_cast<uint32_t>(pageIdx);
+        parsed.push_back({ static_cast<uint32_t>(pageIdx), nr });
+    }
+
+    if (parsed.empty()) return {};
+    size_t vecSize = (totalPages > 0) ? static_cast<size_t>(totalPages) : (static_cast<size_t>(maxPage) + 1);
+    std::vector<uint8_t> result(vecSize, 0u);
+    for (const auto& [pageIdx, turns] : parsed) {
+        if (pageIdx < result.size()) result[pageIdx] = turns;
+    }
+    return result;
+}
+
+void RecentFilesController::SaveSessionTabs(const std::vector<std::wstring>& filePaths, size_t activeIndex) const {
+    constexpr DWORD kMaxSessionTabs = 32;
+    std::wstring sessionKey = m_regSubKey + L"\\Session";
+    HKEY hKey = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, sessionKey.c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &hKey, nullptr) != ERROR_SUCCESS) {
+        return;
+    }
+
+    DWORD count = static_cast<DWORD>((std::min)(filePaths.size(), static_cast<size_t>(kMaxSessionTabs)));
+    DWORD clampedActive = (count > 0) ? static_cast<DWORD>((std::min)(activeIndex, static_cast<size_t>(count - 1))) : 0;
+    RegSetValueExW(hKey, L"Count", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&count), sizeof(count));
+    RegSetValueExW(hKey, L"ActiveIndex", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&clampedActive), sizeof(clampedActive));
+
+    for (DWORD i = 0; i < count; ++i) {
+        wchar_t valName[32] = { 0 };
+        swprintf_s(valName, L"Tab_%u", i);
+        std::wstring norm = NormalizePath(filePaths[i]);
+        DWORD bytes = static_cast<DWORD>((norm.size() + 1) * sizeof(wchar_t));
+        RegSetValueExW(hKey, valName, 0, REG_SZ, reinterpret_cast<const BYTE*>(norm.c_str()), bytes);
+    }
+    for (DWORD i = count; i < kMaxSessionTabs; ++i) {
+        wchar_t valName[32] = { 0 };
+        swprintf_s(valName, L"Tab_%u", i);
+        RegDeleteValueW(hKey, valName);
+    }
+    RegCloseKey(hKey);
+}
+
+bool RecentFilesController::LoadSessionTabs(std::vector<std::wstring>& outFilePaths, size_t& outActiveIndex) const {
+    outFilePaths.clear();
+    outActiveIndex = 0;
+    constexpr DWORD kMaxSessionTabs = 32;
+    std::wstring sessionKey = m_regSubKey + L"\\Session";
+    HKEY hKey = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, sessionKey.c_str(), 0, KEY_READ, &hKey) != ERROR_SUCCESS) {
+        return false;
+    }
+
+    DWORD count = 0;
+    DWORD size = sizeof(count);
+    DWORD type = REG_DWORD;
+    if (RegQueryValueExW(hKey, L"Count", nullptr, &type, reinterpret_cast<LPBYTE>(&count), &size) != ERROR_SUCCESS || type != REG_DWORD) {
+        count = 0;
+    }
+    if (count > kMaxSessionTabs) count = kMaxSessionTabs;
+
+    DWORD activeIdx = 0;
+    size = sizeof(activeIdx);
+    type = REG_DWORD;
+    if (RegQueryValueExW(hKey, L"ActiveIndex", nullptr, &type, reinterpret_cast<LPBYTE>(&activeIdx), &size) != ERROR_SUCCESS || type != REG_DWORD) {
+        activeIdx = 0;
+    }
+
+    for (DWORD i = 0; i < count; ++i) {
+        wchar_t valName[32] = { 0 };
+        swprintf_s(valName, L"Tab_%u", i);
+        wchar_t buf[MAX_PATH * 4] = { 0 };
+        DWORD bufBytes = sizeof(buf);
+        DWORD valType = REG_SZ;
+        if (RegQueryValueExW(hKey, valName, nullptr, &valType, reinterpret_cast<LPBYTE>(buf), &bufBytes) == ERROR_SUCCESS &&
+            valType == REG_SZ && buf[0] != L'\0') {
+            std::wstring norm = NormalizePath(buf);
+            if (!norm.empty()) outFilePaths.push_back(std::move(norm));
+        }
+    }
+
+    RegCloseKey(hKey);
+    if (outFilePaths.empty()) return false;
+    outActiveIndex = (std::min)(static_cast<size_t>(activeIdx), outFilePaths.size() - 1);
+    return true;
+}
+
+void RecentFilesController::ClearSessionTabs() const {
+    constexpr DWORD kMaxSessionTabs = 32;
+    std::wstring sessionKey = m_regSubKey + L"\\Session";
+    HKEY hKey = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, sessionKey.c_str(), 0, KEY_WRITE, &hKey) == ERROR_SUCCESS) {
+        DWORD count = 0;
+        DWORD activeIdx = 0;
+        RegSetValueExW(hKey, L"Count", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&count), sizeof(count));
+        RegSetValueExW(hKey, L"ActiveIndex", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&activeIdx), sizeof(activeIdx));
+        for (DWORD i = 0; i < kMaxSessionTabs; ++i) {
+            wchar_t valName[32] = { 0 };
+            swprintf_s(valName, L"Tab_%u", i);
+            RegDeleteValueW(hKey, valName);
+        }
+        RegCloseKey(hKey);
+    }
+    RegDeleteKeyW(HKEY_CURRENT_USER, sessionKey.c_str());
+}
+
 bool RecentFilesController::RemoveRecentFile(size_t index) {
     if (index >= m_items.size()) return false;
     m_items.erase(m_items.begin() + index);
@@ -197,6 +379,9 @@ void RecentFilesController::ClearRecentFiles() {
             wchar_t valueName[32] = { 0 };
             swprintf_s(valueName, L"Slot_%u", i);
             RegDeleteValueW(hKey, valueName);
+            wchar_t rotName[32] = { 0 };
+            swprintf_s(rotName, L"Rot_%u", i);
+            RegDeleteValueW(hKey, rotName);
         }
         RegCloseKey(hKey);
     }

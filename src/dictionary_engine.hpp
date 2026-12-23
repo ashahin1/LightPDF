@@ -86,6 +86,15 @@ public:
     /// @brief Total number of indexed entries in the active dictionary.
     uint32_t GetEntryCount() const { return m_entryCount; }
 
+    /// @brief Total number of custom terms loaded from user_terms.txt.
+    size_t GetUserTermCount() const { return m_customUserTerms.size(); }
+
+    /**
+     * @brief Clears and reloads custom user terms from user_terms.txt.
+     * @return true if user_terms.txt was located (even if empty); false if missing.
+     */
+    bool ReloadUserTerms();
+
     /**
      * @brief Looks up a word or phrase with automatic normalization, stemming, and fallback.
      * @param query Word or phrase to look up.
@@ -94,11 +103,22 @@ public:
      */
     bool Lookup(const std::wstring& query, DictionaryResult& outResult);
 
+    /**
+     * @brief Returns up to maxResults nearby dictionary terms for a missed query using O(log N) prefix search.
+     * @param query Word or phrase to suggest alternatives for.
+     * @param maxResults Maximum number of suggestions to return.
+     * @return Ordered vector of suggested terms (empty if dictionary is not loaded or no close prefix exists).
+     */
+    std::vector<std::wstring> Suggest(const std::wstring& query, size_t maxResults = 3) const;
+
     /// @brief Locates the standard dictionary binary file relative to executable or working directory.
     static std::wstring FindDictionaryFile();
 
     /// @brief Locates custom user terms file (user_terms.txt) if available.
     static std::wstring FindUserTermsFile();
+
+    /// @brief Returns the default path for custom user terms (relative to executable: dict\\user_terms.txt).
+    static std::wstring GetDefaultUserTermsPath();
 
 private:
 #pragma pack(push, 1)

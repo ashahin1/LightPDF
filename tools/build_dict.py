@@ -2142,6 +2142,146 @@ SPECIALIZED_TERMS = {
     "summer training": ("التدريب الصيفي الميداني للطلاب في المنشآت الصناعية والهندسية", CAT_ACADEMIC_ABET_NCAAA),
     "internship": ("التدريب العملي المهني لاكتساب الخبرة الميدانية قبل التخرج", CAT_ACADEMIC_ABET_NCAAA),
 
+    # --------------------------------------------------------------------------
+    # Modern Computing, Generative AI/LLM, Cloud/DevOps, Security & QA (2026)
+    # --------------------------------------------------------------------------
+    # Generative AI, LLMs & Applied ML
+    "rag": ("التوليد المعزّز بالاسترجاع (Retrieval-Augmented Generation)؛ (معنى عام: خرقة)", CAT_AI_IMAGE),
+    "retrieval-augmented generation": ("التوليد المعزّز بالاسترجاع لربط النماذج اللغوية بقواعد معرفة خارجية موثقة (RAG)", CAT_AI_IMAGE),
+    "vector database": ("قاعدة بيانات متجهية لفهرسة التضمينات والبحث الدلالي بالتشابه", CAT_AI_IMAGE),
+    "tokenization": ("تقطيع النص إلى وحدات رمزية (Tokens) لمعالجتها في النماذج اللغوية", CAT_AI_IMAGE),
+    "context window": ("نافذة السياق: أقصى عدد من الرموز يستطيع النموذج معالجته في المرة الواحدة", CAT_AI_IMAGE),
+    "prompt engineering": ("هندسة الأوامر والموجهات لتحسين جودة ودقة مخرجات نماذج الذكاء الاصطناعي", CAT_AI_IMAGE),
+    "prompt injection": ("هجوم حقن الموجهات لتضليل النموذج اللغوي وتجاوز تعليماته الأمنية", CAT_CYBERSECURITY),
+    "hallucination": ("هلوسة الذكاء الاصطناعي: توليد معلومات واثقة لكنها غير صحيحة أو مختلقة", CAT_AI_IMAGE),
+    "quantization": ("التكميم الرقمي: تقليص دقة أوزان النموذج (مثل FP16 إلى INT8/INT4) لتسريع الاستدلال وتقليل الذاكرة", CAT_AI_IMAGE),
+    "low-rank adaptation": ("التكييف منخفض الرتبة لضبط النماذج الضخمة بكفاءة عالية وذاكرة قليلة (LoRA)", CAT_AI_IMAGE),
+    "qlora": ("ضبط النماذج اللغوية المكمّمة باستخدام التكييف منخفض الرتبة (Quantized LoRA)", CAT_AI_IMAGE),
+    "flash attention": ("خوارزمية انتباه سريعة وموفرة للذاكرة تراعي التسلسل الهرمي لذاكرة المعالج الرسومي", CAT_AI_IMAGE),
+    "mixture of experts": ("معمارية مزيج الخبراء التي تفعّل جزءاً محدوداً من الشبكة لكل رمز لتقليل التكلفة الحسابية (MoE)", CAT_AI_IMAGE),
+    "moe": ("مزيج الخبراء في الشبكات العصبية العميقة (Mixture of Experts)", CAT_AI_IMAGE),
+    "chain of thought": ("سلسلة التفكير: تقنية توجيه النموذج لتقسيم الاستدلال إلى خطوات وسيطة واضحة", CAT_AI_IMAGE),
+    "agentic ai": ("الذكاء الاصطناعي الوكيل القادر على التخطيط وتنفيذ المهام واستخدام الأدوات باستقلالية", CAT_AI_IMAGE),
+    "mcp": ("بروتوكول سياق النموذج لربط نماذج الذكاء الاصطناعي بالأدوات ومصادر البيانات (Model Context Protocol)", CAT_AI_IMAGE),
+    "model context protocol": ("بروتوكول قياسي لربط النماذج اللغوية بأدوات ومصادر بيانات خارجية (MCP)", CAT_AI_IMAGE),
+    "federated learning": ("التعلم الفيدرالي لتدريب النماذج بشكل موزع مع بقاء البيانات محلياً حفاظاً على الخصوصية", CAT_AI_IMAGE),
+    "differential privacy": ("الخصوصية التفاضلية لحماية خصوصية الأفراد عبر إضافة ضوضاء مضبوطة إحصائياً", CAT_CYBERSECURITY),
+    "tpu": ("وحدة معالجة الموترات المخصصة لتسريع أحمال التعلم العميق (Tensor Processing Unit)", CAT_ARCHITECTURE),
+    "npu": ("وحدة المعالجة العصبية المدمجة لتسريع استدلال الذكاء الاصطناعي محلياً (Neural Processing Unit)", CAT_ARCHITECTURE),
+
+    # Software Engineering, Cloud, APIs & DevOps
+    "rust": ("لغة برمجة أنظمة حديثة تركز على أمان الذاكرة والأداء العالي دون جامع مهملات؛ (معنى عام: الصدأ)", CAT_ARCHITECTURE),
+    "webassembly": ("تجميع الويب: صيغة تعليمات ثنائية سريعة ومحمولة للعمل داخل المتصفحات وبيئات العزل (Wasm)", CAT_ARCHITECTURE),
+    "wasm": ("اختصار WebAssembly — صيغة تنفيذ ثنائية عالية الأداء ومستقلة عن المنصة", CAT_ARCHITECTURE),
+    "api": ("واجهة برمجة التطبيقات لتمكين التواصل وتبادل البيانات بين الأنظمة البرمجية (Application Programming Interface)", CAT_NETWORKS_IOT),
+    "sdk": ("حزمة تطوير البرمجيات المحتوية على أدوات ومكتبات ووثائق لبناء التطبيقات (Software Development Kit)", CAT_ARCHITECTURE),
+    "cli": ("واجهة سطر الأوامر للتفاعل مع البرامج عبر أوامر نصية (Command-Line Interface)", CAT_ARCHITECTURE),
+    "ide": ("بيئة التطوير المتكاملة لتجميع محرر الشيفرة والمصحح وأدوات البناء (Integrated Development Environment)", CAT_ARCHITECTURE),
+    "json": ("صيغة نصية خفيفة لتبادل البيانات المهيكلة (JavaScript Object Notation)", CAT_NETWORKS_IOT),
+    "yaml": ("صيغة تسلسل بيانات مقروءة بشرياً تُستخدم غالباً في ملفات الإعداد والتكوين", CAT_NETWORKS_IOT),
+    "toml": ("صيغة ملفات إعداد بسيطة وواضحة تهدف إلى سهولة القراءة وتجنب الغموض", CAT_NETWORKS_IOT),
+    "xml": ("لغة الترميز القابلة للتوسعة لتمثيل وتبادل البيانات المهيكلة (Extensible Markup Language)", CAT_NETWORKS_IOT),
+    "rest api": ("واجهة برمجة تطبيقات مبنية على معمارية نقل الحالة التمثيلية (REST) فوق بروتوكول HTTP", CAT_NETWORKS_IOT),
+    "graphql": ("لغة استعلام وواجهة برمجة تطبيقات تتيح للعميل طلب البيانات الدقيقة التي يحتاجها فقط", CAT_NETWORKS_IOT),
+    "grpc": ("إطار استدعاء إجراءات عن بُعد عالي الأداء يعتمد على HTTP/2 و Protocol Buffers", CAT_NETWORKS_IOT),
+    "websocket": ("بروتوكول اتصال ثنائي الاتجاه وفوري ومستمر عبر قناة TCP واحدة", CAT_NETWORKS_IOT),
+    "microservice": ("خدمة مصغّرة مستقلة تؤدي وظيفة محددة وتُبنى وتُنشر بشكل منفصل", CAT_NETWORKS_IOT),
+    "microservices": ("معمارية الخدمات المصغّرة التي تقسّم التطبيق إلى خدمات صغيرة مستقلة وقابلة للتوسع", CAT_NETWORKS_IOT),
+    "ci/cd": ("التكامل المستمر والتسليم/النشر المستمر لأتمتة بناء البرمجيات واختبارها ونشرها", CAT_QA_TESTING),
+    "devops": ("ثقافة وممارسات دمج التطوير والعمليات لتسريع التسليم الموثوق للبرمجيات", CAT_QA_TESTING),
+    "mlops": ("عمليات تعلم الآلة لإدارة دورة حياة النماذج وتدريبها ونشرها ومراقبتها في الإنتاج", CAT_AI_IMAGE),
+    "devsecops": ("دمج ممارسات الأمان ضمن كل مرحلة من مراحل التكامل والتطوير والعمليات", CAT_CYBERSECURITY),
+    "terraform": ("أداة البنية التحتية كشيفرة (IaC) لإنشاء وإدارة الموارد السحابية تلقائياً", CAT_NETWORKS_IOT),
+    "observability": ("قابلية الملاحظة لفهم حالة النظام الداخلية عبر السجلات والمقاييس والتتبع الموزع", CAT_NETWORKS_IOT),
+    "opentelemetry": ("معيار مفتوح المصدر لجمع بيانات التتبع والمقاييس والسجلات لمراقبة الأنظمة", CAT_NETWORKS_IOT),
+    "canary release": ("نشر تدريجي لإصدار جديد إلى شريحة صغيرة من المستخدمين للتحقق من سلامته قبل التعميم", CAT_QA_TESTING),
+    "blue-green deployment": ("استراتيجية نشر ببيئتين متطابقتين للتبديل الفوري دون توقف وتقليل مخاطر التراجع", CAT_QA_TESTING),
+    "chaos engineering": ("هندسة الفوضى: حقن أعطال مضبوطة لاختبار مرونة الأنظمة الموزعة وقدرتها على التعافي", CAT_QA_TESTING),
+    "sla": ("اتفاقية مستوى الخدمة لتحديد التزامات التوافر والأداء بين المزود والعميل", CAT_NETWORKS_IOT),
+    "slo": ("هدف مستوى الخدمة القابل للقياس لمتابعة جودة الأداء والموثوقية", CAT_NETWORKS_IOT),
+    "sli": ("مؤشر مستوى الخدمة: مقياس كمي فعلي مثل زمن الاستجابة أو نسبة الأخطاء", CAT_NETWORKS_IOT),
+
+    # Networking, Protocols & Graphics / Systems
+    "tls": ("بروتوكول أمان طبقة النقل لتشفير الاتصالات عبر الشبكة وحمايتها من التنصت والتلاعب", CAT_CYBERSECURITY),
+    "ssl": ("طبقة المقابس الآمنة — السلف القديم لبروتوكول TLS لتأمين الاتصالات", CAT_CYBERSECURITY),
+    "http/2": ("الإصدار الثاني من بروتوكول HTTP الداعم لتعدد الإرسال وضغط الترويسات لتحسين السرعة", CAT_NETWORKS_IOT),
+    "http/3": ("الإصدار الثالث من HTTP المبني على بروتوكول QUIC فوق UDP لتقليل زمن الاستجابة", CAT_NETWORKS_IOT),
+    "quic": ("بروتوكول نقل حديث مشفر فوق UDP يخفض زمن المصافحة ويمنع حجب رأس الطابور", CAT_NETWORKS_IOT),
+    "dnssec": ("امتدادات أمان نظام أسماء النطاقات للتحقق من صحة السجلات بالتوقيعات التشفيرية", CAT_CYBERSECURITY),
+    "nfv": ("افتراضية وظائف الشبكة لتشغيل الجدران النارية والموجهات كبرمجيات على خوادم قياسية", CAT_NETWORKS_IOT),
+    "pdf": ("صيغة المستندات المحمولة لحفظ المستندات وتخطيطها وخطوطها بشكل موحد عبر المنصات", CAT_ARCHITECTURE),
+    "portable document format": ("صيغة المستندات المحمولة القياسية (ISO 32000) لعرض وطباعة الوثائق بدقة ثابتة", CAT_ARCHITECTURE),
+    "ocr": ("التعرف الضوئي على الحروف لتحويل صور النصوص الممسوحة ضوئياً إلى نص رقمي قابل للبحث", CAT_AI_IMAGE),
+    "optical character recognition": ("التعرف الضوئي على الحروف لاستخراج النص الرقمي من الصور والمستندات الممسوحة (OCR)", CAT_AI_IMAGE),
+    "shader": ("برنامج مظلّل يعمل على وحدة معالجة الرسوميات لحساب الألوان والإضاءة والمواد", CAT_ARCHITECTURE),
+    "gpu shader": ("برنامج صغير يُنفَّذ بالتوازي على بطاقة الرسوميات لمعالجة الرؤوس أو البكسلات", CAT_ARCHITECTURE),
+    "ray tracing": ("تتبع الأشعة لمحاكاة مسار الضوء والانعكاسات والظلال الفيزيائية في الرسوميات الحاسوبية", CAT_ARCHITECTURE),
+    "direct2d": ("واجهة برمجة رسوميات ثنائية الأبعاد مسرّعة عتادياً في نظام ويندوز", CAT_ARCHITECTURE),
+    "direct3d": ("واجهة برمجة رسوميات ثلاثية الأبعاد مسرّعة عتادياً ضمن DirectX على ويندوز", CAT_ARCHITECTURE),
+    "vulkan": ("واجهة برمجة رسوميات وحوسبة منخفضة المستوى وعابرة للمنصات عالية الكفاءة", CAT_ARCHITECTURE),
+    "swap chain": ("سلسلة التبديل: مجموعة من مخازن العرض الرسومية لتبديل الإطارات بسلاسة دون تمزق", CAT_ARCHITECTURE),
+    "swapchain": ("سلسلة تبديل إطارات العرض الرسومية (Swap Chain) لإخراج مرئي سلس", CAT_ARCHITECTURE),
+    "avx2": ("امتداد تعليمات المعالج المتجهية المتقدمة بعرض 256 بت لتسريع العمليات المتوازية (x86)", CAT_ARCHITECTURE),
+    "memory-mapped file": ("ملف مُسقَط في الذاكرة للوصول إلى محتواه مباشرة عبر فضاء عناوين العملية بأداء فائق", CAT_ARCHITECTURE),
+    "mmap": ("ربط الملف بالذاكرة الافتراضية لتسريع القراءة والكتابة وتقليل نسخ البيانات", CAT_ARCHITECTURE),
+    "dpi": ("نقطة في البوصة: مقياس كثافة الطباعة أو تحجيم الواجهة الرسومية على الشاشة", CAT_ARCHITECTURE),
+    "hidpi": ("شاشة عالية الكثافة النقطية تتطلب تحجيم الواجهة للحفاظ على وضوح النصوص والرسوم", CAT_ARCHITECTURE),
+    "wcag": ("إرشادات إمكانية الوصول لمحتوى الويب لضمان سهولة الاستخدام لذوي الإعاقة", CAT_ALGORITHMS_OPTIMIZATION),
+    "aria": ("تطبيقات الإنترنت الغنية المتاحة (WAI-ARIA) لتحسين دعم قارئات الشاشة؛ (معنى عام: مقطوعة غنائية)", CAT_ALGORITHMS_OPTIMIZATION),
+
+    # Cybersecurity & Exploit Mitigations
+    "jwt": ("رمز ويب بصيغة JSON موقّع رقمياً لنقل ادعاءات الهوية والصلاحيات بأمان (JSON Web Token)", CAT_CYBERSECURITY),
+    "json web token": ("رمز ويب موقّع رقمياً لنقل بيانات التحقق والمصادقة بين العميل والخادم (JWT)", CAT_CYBERSECURITY),
+    "saml": ("لغة ترميز تأكيدات الأمان لتبادل بيانات المصادقة وتسجيل الدخول الموحّد (SSO)", CAT_CYBERSECURITY),
+    "oidc": ("بروتوكول OpenID Connect لطبقة التحقق من الهوية المبنية فوق OAuth 2.0", CAT_CYBERSECURITY),
+    "openid connect": ("بروتوكول مصادقة قياسي يبني طبقة هوية موحدة فوق معيار OAuth 2.0 (OIDC)", CAT_CYBERSECURITY),
+    "webauthn": ("معيار مصادقة ويب بدون كلمة مرور يعتمد على التشفير بالمفتاح العام ومفاتيح المرور", CAT_CYBERSECURITY),
+    "passkey": ("مفتاح مرور رقمي مقاوم للتصيد يعتمد على معياري FIDO2 و WebAuthn لتسجيل الدخول دون كلمة مرور", CAT_CYBERSECURITY),
+    "sbom": ("قائمة مكونات البرمجيات الرسمية لتوثيق الاعتماديات والمكتبات وتتبع الثغرات (Software Bill of Materials)", CAT_CYBERSECURITY),
+    "cve": ("معرّف قياسي عالمي للثغرات الأمنية المعروفة (Common Vulnerabilities and Exposures)", CAT_CYBERSECURITY),
+    "cvss": ("نظام تقييم الثغرات الشائع لقياس شدة الثغرة الأمنية من 0 إلى 10", CAT_CYBERSECURITY),
+    "soar": ("منسّق الأمان والأتمتة والاستجابة للحوادث الأمنية (SOAR)؛ (معنى عام: يحلّق)", CAT_CYBERSECURITY),
+    "control flow guard": ("حماية تدفق التحكم (CFG) لمنع استغلال الثغرات عبر التحقق من صحة أهداف القفز غير المباشر", CAT_CYBERSECURITY),
+    "shadow stack": ("مكدس الظل العتادي (CET) لحماية عناوين العودة من هجمات الكتابة الفوقية", CAT_CYBERSECURITY),
+    "fuzzing": ("اختبار التشويش العشوائي: ضخ مدخلات مشوهة أو عشوائية لاكتشاف الثغرات والأعطال تلقائياً", CAT_CYBERSECURITY),
+    "side channel": ("قناة جانبية تسرب معلومات سرية عبر الزمن أو استهلاك الطاقة أو ذاكرة التخزين المؤقت", CAT_CYBERSECURITY),
+    "spectre": ("ثغرة معمارية تستغل التنفيذ التخميني لتسريب بيانات الذاكرة عبر قنوات جانبية", CAT_CYBERSECURITY),
+    "meltdown": ("ثغرة معمارية تتيح قراءة ذاكرة النواة المحمية عبر التنفيذ خارج الترتيب؛ (معنى عام: انهيار)", CAT_CYBERSECURITY),
+    "post-quantum": ("التشفير ما بعد الكمّي المصمم لمقاومة قدرات الحواسيب الكمومية المستقبلية", CAT_CYBERSECURITY),
+    "zk-snark": ("إثبات معرفة صفرية مقتضب غير تفاعلي للتحقق من صحة عملية دون كشف البيانات السرية", CAT_CYBERSECURITY),
+    "zero-knowledge": ("بروتوكول المعرفة الصفرية لإثبات صحة معلومة دون إفشاء محتواها ذاته", CAT_CYBERSECURITY),
+
+    # Software Testing, QA & Verification
+    "mock": ("كائن محاكاة مزيف في اختبارات البرمجيات للتحقق من التفاعلات والسلوك المتوقع؛ (معنى عام: سخرية)", CAT_QA_TESTING),
+    "stub": ("بديل برمجي بسيط يعيد قيماً ثابتة ومعدة مسبقاً أثناء اختبار الوحدات المعزولة", CAT_QA_TESTING),
+    "test fixture": ("تجهيز اختبار قياسي (بيانات وإعدادات وبيئة) لضمان تكرارية الاختبارات بدقة", CAT_QA_TESTING),
+    "mutation testing": ("اختبار الطفرات: إدخال أخطاء صغيرة عمداً في الشيفرة لقياس قوة مجموعة الاختبارات في اكتشافها", CAT_QA_TESTING),
+    "property-based testing": ("اختبار مبني على الخصائص للتحقق من ثوابت منطقية عبر مدخلات مولَّدة تلقائياً", CAT_QA_TESTING),
+    "integration test": ("اختبار تكامل للتحقق من عمل الوحدات والمكونات معاً بشكل سليم", CAT_QA_TESTING),
+    "smoke test": ("اختبار أولي سريع (Smoke Test) للتحقق من عمل الوظائف الأساسية قبل الاختبارات الأعمق", CAT_QA_TESTING),
+    "smoke testing": ("اختبار الدخان الأولي السريع لتأكيد استقرار البناء الجديد وإمكانية متابعة الاختبار", CAT_QA_TESTING),
+    "end-to-end testing": ("اختبار شامل من البداية إلى النهاية يحاكي رحلة المستخدم الكاملة عبر النظام", CAT_QA_TESTING),
+
+    # Hardware Verification, SoC & Math / DSP
+    "verilator": ("محاكي ومحول مفتوح المصدر سريع يحوّل تصاميم Verilog/SystemVerilog إلى C++‎", CAT_ARCHITECTURE),
+    "uvm": ("منهجية التحقق الشاملة (Universal Verification Methodology) لتصميم اختبارات الرقاقات الرقمية", CAT_ARCHITECTURE),
+    "axi": ("واجهة التمدد المتقدمة (AMBA AXI): ناقل ربط عالي الأداء داخل أنظمة الرقاقة الواحدة (SoC)", CAT_ARCHITECTURE),
+    "apb": ("ناقل الطرفيات المتقدم (AMBA APB) منخفض الاستهلاك للتحكم بالسجلات والطرفيات البسيطة", CAT_ARCHITECTURE),
+    "kalman filter": ("مرشح كالمان التقديري الأمثل لحالة النظام من قياسات مشوشة وغير كاملة في الزمن الحقيقي", CAT_ALGORITHMS_OPTIMIZATION),
+    "eigenvalue": ("القيمة الذاتية لمصفوفة: معامل التحجيم المرافق للمتجه الذاتي في التحويل الخطي", CAT_ALGORITHMS_OPTIMIZATION),
+    "eigenvector": ("المتجه الذاتي الذي لا يتغير اتجاهه عند تطبيق التحويل الخطي بل يتغير طوله فقط", CAT_ALGORITHMS_OPTIMIZATION),
+    "svd": ("تفكيك القيم المفردة (Singular Value Decomposition) لتحليل المصفوفات وضغط البيانات", CAT_ALGORITHMS_OPTIMIZATION),
+    "singular value decomposition": ("تفكيك المصفوفة إلى ثلاث مصفوفات قياسية لتحليل البيانات وضغطها وتقليل الأبعاد (SVD)", CAT_ALGORITHMS_OPTIMIZATION),
+
+    # Academic Accreditation (ABET / NCAAA)
+    "course learning outcome": ("مخرج تعلم المقرر الدراسي القابل للقياس (CLO) الذي يجب أن يحققه الطالب بنهاية المادة", CAT_ACADEMIC_ABET_NCAAA),
+    "program learning outcome": ("مخرج تعلم البرنامج الأكاديمي الشامل (PLO) عند تخرج الطالب", CAT_ACADEMIC_ABET_NCAAA),
+    "plo": ("مخرج تعلم البرنامج الأكاديمي (Program Learning Outcome)", CAT_ACADEMIC_ABET_NCAAA),
+    "so": ("مخرج الطالب في معايير ABET للاعتماد الأكاديمي (Student Outcome)", CAT_ACADEMIC_ABET_NCAAA),
+    "direct assessment": ("التقييم المباشر القائم على أداء الطالب الفعلي مثل الاختبارات والمشاريع", CAT_ACADEMIC_ABET_NCAAA),
+    "indirect assessment": ("التقييم غير المباشر القائم على الاستبيانات والتأملات وآراء الطلاب وأرباب العمل", CAT_ACADEMIC_ABET_NCAAA),
+    "capstone": ("مشروع التخرج التتويجي الذي يدمج معارف البرنامج لحل مشكلة هندسية واقعية", CAT_ACADEMIC_ABET_NCAAA),
+
 }
 
 
@@ -2164,24 +2304,46 @@ def download_base_wordlist(cache_path: str) -> str:
     return content
 
 
+def parse_user_category_tag(raw_tag: str) -> int:
+    """Maps an optional '| category' tag from user_terms.txt to a category code."""
+    tag = raw_tag.strip().lower()
+    mapping = {
+        "0": CAT_GENERAL, "general": CAT_GENERAL, "gen": CAT_GENERAL,
+        "1": CAT_ARCHITECTURE, "arch": CAT_ARCHITECTURE, "architecture": CAT_ARCHITECTURE, "hw": CAT_ARCHITECTURE,
+        "2": CAT_NETWORKS_IOT, "net": CAT_NETWORKS_IOT, "network": CAT_NETWORKS_IOT, "networks": CAT_NETWORKS_IOT, "iot": CAT_NETWORKS_IOT, "wsn": CAT_NETWORKS_IOT,
+        "3": CAT_AI_IMAGE, "ai": CAT_AI_IMAGE, "ml": CAT_AI_IMAGE, "dl": CAT_AI_IMAGE, "vision": CAT_AI_IMAGE,
+        "4": CAT_CYBERSECURITY, "sec": CAT_CYBERSECURITY, "security": CAT_CYBERSECURITY, "cyber": CAT_CYBERSECURITY, "crypto": CAT_CYBERSECURITY,
+        "5": CAT_ACADEMIC_ABET_NCAAA, "academic": CAT_ACADEMIC_ABET_NCAAA, "abet": CAT_ACADEMIC_ABET_NCAAA, "ncaaa": CAT_ACADEMIC_ABET_NCAAA,
+        "6": CAT_QA_TESTING, "qa": CAT_QA_TESTING, "test": CAT_QA_TESTING, "testing": CAT_QA_TESTING,
+        "7": CAT_ALGORITHMS_OPTIMIZATION, "algo": CAT_ALGORITHMS_OPTIMIZATION, "algorithms": CAT_ALGORITHMS_OPTIMIZATION, "opt": CAT_ALGORITHMS_OPTIMIZATION, "optimization": CAT_ALGORITHMS_OPTIMIZATION,
+    }
+    return mapping.get(tag, CAT_ACADEMIC_ABET_NCAAA)
+
+
 def load_user_terms(user_file_path: str) -> dict:
-    """Loads custom terms from dict/user_terms.txt if it exists."""
+    """Loads custom terms from dict/user_terms.txt if it exists (supports optional '| category' tag)."""
     terms = {}
     if not os.path.exists(user_file_path):
         return terms
 
     print(f"Loading custom user terms from: {user_file_path}...")
-    with open(user_file_path, "r", encoding="utf-8", errors="ignore") as f:
+    with open(user_file_path, "r", encoding="utf-8-sig", errors="ignore") as f:
         for line in f:
             line = line.strip()
             if not line or line.startswith("#"):
                 continue
             if "=" in line:
-                parts = line.split("=", 1)
-                term = parts[0].strip()
-                val = parts[1].strip()
+                term, val = line.split("=", 1)
+                category = CAT_ACADEMIC_ABET_NCAAA
+                if "|" in val:
+                    val_part, tag_part = val.rsplit("|", 1)
+                    if tag_part.strip():
+                        category = parse_user_category_tag(tag_part)
+                        val = val_part
+                term = term.strip()
+                val = val.strip()
                 if term and val:
-                    terms[term.lower()] = (val, CAT_GENERAL)
+                    terms[term.lower()] = (term, val, category)
     print(f"Loaded {len(terms)} custom user terms.")
     return terms
 
@@ -2278,11 +2440,18 @@ def main():
     print(f"Extracted {len(raw_matches):,} base entries.")
 
     dict_map = {}
+    cleaned_artifacts = 0
     for eng, ara in raw_matches:
         eng = eng.strip()
+        if "\\" in ara:
+            ara = re.sub(r"\\+", "", ara)
+            ara = re.sub(r"\s{2,}", " ", ara)
+            cleaned_artifacts += 1
         ara = ara.strip()
         if eng and ara:
             dict_map[eng.lower()] = (eng, ara, CAT_GENERAL)
+    if cleaned_artifacts:
+        print(f"Cleaned {cleaned_artifacts} ArabEyes backslash escaping artifacts.")
 
     # 3. Layer Specialized Engineering, Academic & Cybersecurity Lexicon
     print(f"Injecting {len(SPECIALIZED_TERMS)} specialized domain definitions...")
@@ -2291,8 +2460,8 @@ def main():
 
     # 4. Layer Custom User Terms (if user_terms.txt exists)
     user_terms = load_user_terms(user_terms_path)
-    for term_lower, (definition, cat) in user_terms.items():
-        dict_map[term_lower] = (term_lower, definition, cat)
+    for term_lower, (orig_term, definition, cat) in user_terms.items():
+        dict_map[term_lower] = (orig_term, definition, cat)
 
     # 4b. Generate space/hyphen aliases for phrases containing '-'
     extra_aliases = {}

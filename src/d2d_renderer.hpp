@@ -430,7 +430,7 @@ struct HelpOverlayRenderInfo {
 /// @brief Layout geometry calculator for the keyboard shortcuts and help modal dialog.
 struct HelpOverlayLayout {
     static constexpr float WIDTH = 860.0f;
-    static constexpr float HEIGHT = 580.0f;
+    static constexpr float HEIGHT = 600.0f;
 
     static inline D2D1_RECT_F GetCardRect(float dipWidth, float dipHeight) {
         float w = (std::min)(WIDTH, dipWidth - 24.0f);
@@ -445,13 +445,13 @@ struct HelpOverlayLayout {
     }
 
     static inline D2D1_RECT_F GetCategoryTabRect(const D2D1_RECT_F& card, int index) {
-        static const float widths[5] = { 80.0f, 132.0f, 142.0f, 136.0f, 152.0f };
+        static const float widths[5] = { 82.0f, 132.0f, 142.0f, 136.0f, 156.0f };
         static const float gap = 6.0f;
         float x = card.left + 24.0f;
         for (int i = 0; i < index && i < 5; ++i) {
             x += widths[i] + gap;
         }
-        float w = (index >= 0 && index < 5) ? widths[index] : 80.0f;
+        float w = (index >= 0 && index < 5) ? widths[index] : 82.0f;
         float y = card.top + 46.0f;
         return D2D1::RectF(x, y, x + w, y + 26.0f);
     }

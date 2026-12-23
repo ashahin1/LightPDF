@@ -16,6 +16,7 @@
 #include <mutex>
 #include <atomic>
 #include <thread>
+#include "common_utils.hpp"
 #include "pdf_parser.hpp"
 #include "pdf_searchable_writer.hpp"
 #include <winrt/Windows.Data.Pdf.h>
@@ -32,8 +33,12 @@ struct BilingualOcrEngines {
     bool IsValid() const { return arEngine != nullptr || enEngine != nullptr; }
 };
 
-/// @brief Factory creating both Arabic and English Windows OCR engines if available.
-BilingualOcrEngines CreateBilingualOcrEngines();
+/**
+ * @brief Factory creating Arabic and/or English Windows OCR engines according to user preference.
+ * @param pref Preferred OCR language mode (AutoBilingual, ArabicOnly, or EnglishOnly).
+ * @return Initialized OCR engine pair (unused engine left null).
+ */
+BilingualOcrEngines CreateBilingualOcrEngines(OcrLanguagePreference pref = OcrLanguagePreference::AutoBilingual);
 
 /**
  * @brief Performs high-resolution dual-engine OCR on a PDF page.
@@ -127,6 +132,7 @@ public:
      * @param doc Optional WinRT document instance (used for OCR fallback).
      * @param textCache Optional shared page text cache to avoid re-parsing already loaded pages.
      * @param pageRotations Optional snapshot of per-page clockwise quarter-turn rotations for OCR fallback.
+     * @param ocrLang Preferred OCR language engine mode for scanned pages.
      */
     void StartSearch(
         HWND hwndNotify,
@@ -137,7 +143,8 @@ public:
         bool ocrEnabled,
         winrt::Windows::Data::Pdf::PdfDocument doc = nullptr,
         std::shared_ptr<PageTextCache> textCache = nullptr,
-        std::vector<uint8_t> pageRotations = {}
+        std::vector<uint8_t> pageRotations = {},
+        OcrLanguagePreference ocrLang = OcrLanguagePreference::AutoBilingual
     );
 
     /// @brief Cancels any ongoing search synchronously and joins the worker thread.
@@ -189,7 +196,8 @@ private:
         bool ocrEnabled,
         winrt::Windows::Data::Pdf::PdfDocument doc,
         std::shared_ptr<PageTextCache> textCache,
-        std::vector<uint8_t> pageRotations = {}
+        std::vector<uint8_t> pageRotations = {},
+        OcrLanguagePreference ocrLang = OcrLanguagePreference::AutoBilingual
     );
 
     mutable std::mutex m_mutex;

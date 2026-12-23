@@ -13,7 +13,8 @@ void PrintPreviewController::Open(
     uint32_t totalPages,
     uint32_t currentPage,
     const std::vector<std::wstring>& printers,
-    int defaultPrinterIdx
+    int defaultPrinterIdx,
+    const PrintPreviewDefaults& defaults
 ) {
     m_state = PrintPreviewState{};
     m_state.visible = true;
@@ -27,13 +28,14 @@ void PrintPreviewController::Open(
     }
     m_state.selectedPrinterIdx = std::clamp(defaultPrinterIdx, 0, static_cast<int>(m_state.printers.size()) - 1);
 
-    m_state.paperPresetIdx = 0; // A4 default
+    int maxPaperIdx = static_cast<int>(PrintUtils::GetPaperPresets().size()) - 1;
+    m_state.paperPresetIdx = (maxPaperIdx >= 0) ? std::clamp(defaults.paperPresetIdx, 0, maxPaperIdx) : 0;
     m_state.rangeMode = PrintUtils::PrintPageRangeMode::All;
     m_state.rangeInput = (totalPages > 0) ? (L"1-" + std::to_wstring(totalPages)) : L"";
-    m_state.orientation = PrintUtils::PrintOrientationMode::Auto;
-    m_state.scaleMode = PrintUtils::PrintScaleMode::FitToPage;
-    m_state.marginMode = PrintUtils::PrintMarginMode::None;
-    m_state.colorMode = PrintUtils::PrintColorMode::Color;
+    m_state.orientation = defaults.orientation;
+    m_state.scaleMode = defaults.scaleMode;
+    m_state.marginMode = defaults.marginMode;
+    m_state.colorMode = defaults.colorMode;
     m_state.copies = 1;
     m_state.collate = true;
 

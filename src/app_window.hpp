@@ -242,6 +242,8 @@ private:
     void RunDialogThread(std::function<void()> task);
     void CopyPdfAndEnqueueDone(const std::wstring& origPath, const std::wstring& targetPath, const std::wstring& password = L"", const std::wstring& successPrefix = L"");
     void RecordClosedTab(const DocumentTab& tab);
+    /// @brief Persists recent page positions, rotations, open session tabs, and settings to HKCU.
+    void PersistOpenTabsState();
     void OnActiveTabChanged();
     bool HandleModalKeyDown(WPARAM wParam, bool isCtrlDown, bool isShiftDown);
     bool HandleModalMouseDown(UINT msg, POINT pt, float dipScale, float dipX, float dipY);
@@ -305,8 +307,9 @@ private:
 
     // Options / Preferences Modal state
     bool m_showOptions = false;
-    int m_optionsActiveCategory = 0; // 0=View & Reading, 1=Selection & Speech, 2=System & Privacy
+    int m_optionsActiveCategory = 0; // 0=View & Reading, 1=Selection & Speech, 2=Print & OCR, 3=System & Privacy
     int m_optionsHoveredId = 0;
+    bool m_sessionPersisted = false;
 
     // About Modal state
     bool m_showAbout = false;

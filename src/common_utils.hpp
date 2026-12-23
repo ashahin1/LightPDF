@@ -769,3 +769,10 @@ namespace RotationUtils {
         }
     }
 }
+
+/// @brief Preferred OCR language engine mode for scanned PDF text extraction.
+enum class OcrLanguagePreference : uint32_t {
+    AutoBilingual = 0, ///< Run both Arabic and English Windows OCR engines
+    ArabicOnly    = 1, ///< Prefer Arabic OCR engine only (falls back to system default if unavailable)
+    EnglishOnly   = 2  ///< Run English/Latin OCR engine only for faster Latin-only scans
+};

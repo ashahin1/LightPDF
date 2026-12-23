@@ -23,6 +23,7 @@ struct RecentFileItem {
     uint32_t lastPage = 0;          ///< 0-based index of last read page
     uint32_t totalPages = 0;        ///< Total document page count
     uint64_t lastOpenedTime = 0;    ///< FILETIME timestamp of last open
+    std::vector<uint8_t> pageRotations; ///< Saved per-page clockwise quarter-turn rotations (0..3)
 };
 
 /// @brief State of an in-session closed tab for instant Ctrl+Shift+T restoration.
@@ -94,6 +95,48 @@ public:
      * @param lastPage Last read page index.
      */
     void UpdateLastPage(const std::wstring& path, uint32_t lastPage);
+
+    /**
+     * @brief Updates saved per-page clockwise quarter-turn rotations for an existing recent file.
+     * @param path Document path.
+     * @param rotations Per-page quarter-turn rotation values (normalized to 0..3).
+     */
+    void UpdatePageRotations(const std::wstring& path, const std::vector<uint8_t>& rotations);
+
+    /**
+     * @brief Serializes non-zero per-page rotations sparsely into "page:turns,page:turns" format.
+     * @param rotations Per-page quarter-turn rotations.
+     * @return Compact encoded string, or empty string if all pages are unrotated.
+     */
+    static std::wstring SerializeRotations(const std::vector<uint8_t>& rotations);
+
+    /**
+     * @brief Deserializes a sparse "page:turns,page:turns" string into a per-page rotation vector.
+     * @param encoded Serialized rotation string from registry.
+     * @param totalPages Known document page count (0 to size from highest page index).
+     * @return Normalized per-page rotation vector, or empty if no non-zero rotations exist.
+     */
+    static std::vector<uint8_t> DeserializeRotations(const std::wstring& encoded, uint32_t totalPages);
+
+    /**
+     * @brief Saves the list of currently open document tab paths to the Session registry subkey.
+     * @param filePaths Ordered list of open document file paths.
+     * @param activeIndex 0-based index of the active tab.
+     */
+    void SaveSessionTabs(const std::vector<std::wstring>& filePaths, size_t activeIndex) const;
+
+    /**
+     * @brief Loads previously saved open document tab paths from the Session registry subkey.
+     * @param outFilePaths Receives ordered list of normalized document paths.
+     * @param outActiveIndex Receives clamped 0-based active tab index.
+     * @return true if at least one tab path was loaded; false otherwise.
+     */
+    bool LoadSessionTabs(std::vector<std::wstring>& outFilePaths, size_t& outActiveIndex) const;
+
+    /**
+     * @brief Clears all saved open document tab paths from the Session registry subkey.
+     */
+    void ClearSessionTabs() const;
 
     /// @brief Removes a single item from the recent files list by index.
     bool RemoveRecentFile(size_t index);

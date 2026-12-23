@@ -100,6 +100,15 @@ struct PrintPreviewState {
     int hoveredDropdownIdx = -1;                                              ///< Hovered item index in active dropdown
 };
 
+/// @brief Persistent default settings applied when opening Print Preview.
+struct PrintPreviewDefaults {
+    int paperPresetIdx = 0; ///< Default paper preset index (0..4)
+    PrintUtils::PrintOrientationMode orientation = PrintUtils::PrintOrientationMode::Auto; ///< Default orientation
+    PrintUtils::PrintScaleMode scaleMode = PrintUtils::PrintScaleMode::FitToPage;          ///< Default scaling mode
+    PrintUtils::PrintMarginMode marginMode = PrintUtils::PrintMarginMode::None;            ///< Default extra margins
+    PrintUtils::PrintColorMode colorMode = PrintUtils::PrintColorMode::Color;              ///< Default color mode
+};
+
 /**
  * @class PrintPreviewController
  * @brief Manages interactive Print Preview settings, validation, page navigation, and spool scheduling.
@@ -116,13 +125,15 @@ public:
      * @param currentPage Currently viewed 0-based document page index.
      * @param printers List of available system printers.
      * @param defaultPrinterIdx Index of the default printer in @p printers.
+     * @param defaults Persistent default paper, orientation, scale, margin, and color settings.
      */
     void Open(
         const std::wstring& docName,
         uint32_t totalPages,
         uint32_t currentPage,
         const std::vector<std::wstring>& printers,
-        int defaultPrinterIdx
+        int defaultPrinterIdx,
+        const PrintPreviewDefaults& defaults = {}
     );
 
     /**

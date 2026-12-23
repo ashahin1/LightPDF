@@ -115,7 +115,8 @@ void SearchController::StartSearch(HWND hwnd, DocumentTab* pTab) {
         m_searchOcrEnabled,
         pTab->document.GetDoc(),
         pTab->textCache,
-        pTab->pageRotations
+        pTab->pageRotations,
+        m_ocrLanguage
     );
 }
 

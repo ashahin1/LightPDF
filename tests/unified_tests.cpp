@@ -72,6 +72,62 @@ TEST_CASE("Dictionary: Initialization and Term Lookups") {
         CHECK(engine.Lookup(L"pipelines", res));
         CHECK(engine.Lookup(L"protocols", res));
         CHECK(engine.Lookup(L"registers", res));
+        // Irregular academic & technical plurals
+        CHECK(engine.Lookup(L"indices", res));
+        CHECK(engine.Lookup(L"vertices", res));
+        CHECK(engine.Lookup(L"analyses", res));
+        CHECK(engine.Lookup(L"criteria", res));
+        // Doubled consonants & -ied verb stems
+        CHECK(engine.Lookup(L"running", res));
+        CHECK(engine.Lookup(L"mapped", res));
+        CHECK(engine.Lookup(L"logging", res));
+        CHECK(engine.Lookup(L"verified", res));
+        CHECK(engine.Lookup(L"classified", res));
+        // Multi-word possessive & suffix stemming
+        CHECK(engine.Lookup(L"operating system's", res));
+        CHECK(engine.Lookup(L"neural networks", res));
+    }
+
+    SUBCASE("PDF Ligatures, Soft Hyphens, and Smart Punctuation Normalization") {
+        DictionaryResult res;
+        CHECK(engine.Lookup(L"pro\uFB01le", res));          // fi ligature -> profile
+        CHECK(engine.Lookup(L"\uFB02oating-point", res));    // fl ligature -> floating-point
+        CHECK(engine.Lookup(L"of\uFB02ine", res));           // fl ligature -> offline
+        CHECK(engine.Lookup(L"pipe\u00ADline", res));        // soft hyphen -> pipeline
+        CHECK(engine.Lookup(L"operating system\u2019s", res)); // smart apostrophe
+        CHECK(engine.Lookup(L"floating\u2013point", res));   // en-dash -> hyphen
+    }
+
+    SUBCASE("Modern Computing, AI/LLM, Security, QA & ABET Overrides") {
+        DictionaryResult res;
+        CHECK(engine.Lookup(L"rag", res));
+        CHECK(res.category == DictionaryCategory::AIMachineLearning);
+        CHECK(engine.Lookup(L"vector database", res));
+        CHECK(res.category == DictionaryCategory::AIMachineLearning);
+        CHECK(engine.Lookup(L"rust", res));
+        CHECK(res.category == DictionaryCategory::Architecture);
+        CHECK(engine.Lookup(L"direct2d", res));
+        CHECK(res.category == DictionaryCategory::Architecture);
+        CHECK(engine.Lookup(L"jwt", res));
+        CHECK(res.category == DictionaryCategory::Cybersecurity);
+        CHECK(engine.Lookup(L"fuzzing", res));
+        CHECK(res.category == DictionaryCategory::Cybersecurity);
+        CHECK(engine.Lookup(L"mutation testing", res));
+        CHECK(res.category == DictionaryCategory::QualityAssurance);
+        CHECK(engine.Lookup(L"course learning outcome", res));
+        CHECK(res.category == DictionaryCategory::AcademicAccreditation);
+    }
+
+    SUBCASE("Prefix Suggestions for Missed Queries") {
+        auto sugg = engine.Suggest(L"pipelin", 3);
+        CHECK(!sugg.empty());
+        bool foundPipeline = false;
+        for (const auto& s : sugg) {
+            if (_wcsicmp(s.c_str(), L"pipeline") == 0) foundPipeline = true;
+        }
+        CHECK(foundPipeline);
+        CHECK(engine.Suggest(L"a", 3).empty());
+        CHECK(engine.Suggest(L"zzzzqqqqxxxx", 3).empty());
     }
 
     SUBCASE("Graceful Nonexistent Term Handling") {
@@ -1597,10 +1653,19 @@ TEST_CASE("Settings: Registry Persistence, Theme Cycling, and Options Modal Hit-
         CHECK_FALSE(ctrl.Get().defaultContinuous);
         CHECK(ctrl.Get().pageTheme == PageTheme::Original);
         CHECK(ctrl.Get().rememberLastPage);
+        CHECK_FALSE(ctrl.Get().restoreOpenTabs);
+        CHECK(ctrl.Get().rememberPageRotations);
         CHECK(ctrl.Get().doubleClickLookup);
         CHECK_FALSE(ctrl.Get().rightClickAutoSelect);
         CHECK(ctrl.Get().defaultTtsRate == 0);
+        CHECK(ctrl.Get().defaultLaserColor == 0);
         CHECK(ctrl.Get().autoOcrSearch);
+        CHECK(ctrl.Get().defaultPrintPaper == 0);
+        CHECK(ctrl.Get().defaultPrintOrientation == PrintUtils::PrintOrientationMode::Auto);
+        CHECK(ctrl.Get().defaultPrintScale == PrintUtils::PrintScaleMode::FitToPage);
+        CHECK(ctrl.Get().defaultPrintMargins == PrintUtils::PrintMarginMode::None);
+        CHECK(ctrl.Get().defaultPrintColor == PrintUtils::PrintColorMode::Color);
+        CHECK(ctrl.Get().ocrLanguage == OcrLanguagePreference::AutoBilingual);
         CHECK(ctrl.Get().keepRecentHistory);
 
         // Modify all fields and save
@@ -1608,10 +1673,19 @@ TEST_CASE("Settings: Registry Persistence, Theme Cycling, and Options Modal Hit-
         ctrl.Get().defaultContinuous = true;
         ctrl.Get().pageTheme = PageTheme::Sepia;
         ctrl.Get().rememberLastPage = false;
+        ctrl.Get().restoreOpenTabs = true;
+        ctrl.Get().rememberPageRotations = false;
         ctrl.Get().doubleClickLookup = false;
         ctrl.Get().rightClickAutoSelect = true;
         ctrl.Get().defaultTtsRate = 2;
+        ctrl.Get().defaultLaserColor = 2;
         ctrl.Get().autoOcrSearch = false;
+        ctrl.Get().defaultPrintPaper = 1;
+        ctrl.Get().defaultPrintOrientation = PrintUtils::PrintOrientationMode::Landscape;
+        ctrl.Get().defaultPrintScale = PrintUtils::PrintScaleMode::ActualSize;
+        ctrl.Get().defaultPrintMargins = PrintUtils::PrintMarginMode::Normal;
+        ctrl.Get().defaultPrintColor = PrintUtils::PrintColorMode::Grayscale;
+        ctrl.Get().ocrLanguage = OcrLanguagePreference::EnglishOnly;
         ctrl.Get().keepRecentHistory = false;
         ctrl.SaveToRegistry();
 
@@ -1622,10 +1696,19 @@ TEST_CASE("Settings: Registry Persistence, Theme Cycling, and Options Modal Hit-
         CHECK(reloaded.Get().defaultContinuous);
         CHECK(reloaded.Get().pageTheme == PageTheme::Sepia);
         CHECK_FALSE(reloaded.Get().rememberLastPage);
+        CHECK(reloaded.Get().restoreOpenTabs);
+        CHECK_FALSE(reloaded.Get().rememberPageRotations);
         CHECK_FALSE(reloaded.Get().doubleClickLookup);
         CHECK(reloaded.Get().rightClickAutoSelect);
         CHECK(reloaded.Get().defaultTtsRate == 2);
+        CHECK(reloaded.Get().defaultLaserColor == 2);
         CHECK_FALSE(reloaded.Get().autoOcrSearch);
+        CHECK(reloaded.Get().defaultPrintPaper == 1);
+        CHECK(reloaded.Get().defaultPrintOrientation == PrintUtils::PrintOrientationMode::Landscape);
+        CHECK(reloaded.Get().defaultPrintScale == PrintUtils::PrintScaleMode::ActualSize);
+        CHECK(reloaded.Get().defaultPrintMargins == PrintUtils::PrintMarginMode::Normal);
+        CHECK(reloaded.Get().defaultPrintColor == PrintUtils::PrintColorMode::Grayscale);
+        CHECK(reloaded.Get().ocrLanguage == OcrLanguagePreference::EnglishOnly);
         CHECK_FALSE(reloaded.Get().keepRecentHistory);
 
         // Cycle theme: Sepia -> Original -> Night -> Sepia
@@ -1654,6 +1737,15 @@ TEST_CASE("Settings: Registry Persistence, Theme Cycling, and Options Modal Hit-
         reloaded.ResetToDefaults();
         CHECK(reloaded.Get().defaultZoomMode == 0);
         CHECK(reloaded.Get().pageTheme == PageTheme::Original);
+        CHECK_FALSE(reloaded.Get().restoreOpenTabs);
+        CHECK(reloaded.Get().rememberPageRotations);
+        CHECK(reloaded.Get().defaultLaserColor == 0);
+        CHECK(reloaded.Get().defaultPrintPaper == 0);
+        CHECK(reloaded.Get().defaultPrintOrientation == PrintUtils::PrintOrientationMode::Auto);
+        CHECK(reloaded.Get().defaultPrintScale == PrintUtils::PrintScaleMode::FitToPage);
+        CHECK(reloaded.Get().defaultPrintMargins == PrintUtils::PrintMarginMode::None);
+        CHECK(reloaded.Get().defaultPrintColor == PrintUtils::PrintColorMode::Color);
+        CHECK(reloaded.Get().ocrLanguage == OcrLanguagePreference::AutoBilingual);
         RegDeleteKeyW(HKEY_CURRENT_USER, testKey.c_str());
     }
 
@@ -1675,23 +1767,108 @@ TEST_CASE("Settings: Registry Persistence, Theme Cycling, and Options Modal Hit-
         CHECK(UIViews::OptionsOverlayView::HitTest(midPt(OptionsOverlayLayout::GetResetBtnRect(card)), winW, winH, dpi, 0) == OPT_HIT_RESET_BTN);
         CHECK(UIViews::OptionsOverlayView::HitTest(midPt(OptionsOverlayLayout::GetDoneBtnRect(card)),  winW, winH, dpi, 0) == OPT_HIT_DONE_BTN);
 
-        // Category tabs
+        // Category tabs (4 tabs)
         CHECK(UIViews::OptionsOverlayView::HitTest(midPt(OptionsOverlayLayout::GetCategoryTabRect(card, 0)), winW, winH, dpi, 0) == OPT_HIT_TAB_VIEW);
         CHECK(UIViews::OptionsOverlayView::HitTest(midPt(OptionsOverlayLayout::GetCategoryTabRect(card, 1)), winW, winH, dpi, 0) == OPT_HIT_TAB_TOOLS);
-        CHECK(UIViews::OptionsOverlayView::HitTest(midPt(OptionsOverlayLayout::GetCategoryTabRect(card, 2)), winW, winH, dpi, 0) == OPT_HIT_TAB_SYSTEM);
+        CHECK(UIViews::OptionsOverlayView::HitTest(midPt(OptionsOverlayLayout::GetCategoryTabRect(card, 2)), winW, winH, dpi, 0) == OPT_HIT_TAB_PRINT);
+        CHECK(UIViews::OptionsOverlayView::HitTest(midPt(OptionsOverlayLayout::GetCategoryTabRect(card, 3)), winW, winH, dpi, 0) == OPT_HIT_TAB_SYSTEM);
 
-        // Tab 0 controls
+        // Tab 0 controls (View & Reading)
         CHECK(UIViews::OptionsOverlayView::HitTest(midPt(OptionsOverlayLayout::GetSegmentedBtnRect(card, 0, 1, 3)), winW, winH, dpi, 0) == OPT_HIT_ZOOM_FIT_WIDTH);
         CHECK(UIViews::OptionsOverlayView::HitTest(midPt(OptionsOverlayLayout::GetSegmentedBtnRect(card, 2, 1, 3)), winW, winH, dpi, 0) == OPT_HIT_THEME_NIGHT);
         CHECK(UIViews::OptionsOverlayView::HitTest(midPt(OptionsOverlayLayout::GetToggleRect(card, 3)), winW, winH, dpi, 0) == OPT_HIT_REMEMBER_PAGE);
+        CHECK(UIViews::OptionsOverlayView::HitTest(midPt(OptionsOverlayLayout::GetToggleRect(card, 4)), winW, winH, dpi, 0) == OPT_HIT_RESTORE_TABS);
+        CHECK(UIViews::OptionsOverlayView::HitTest(midPt(OptionsOverlayLayout::GetToggleRect(card, 5)), winW, winH, dpi, 0) == OPT_HIT_REMEMBER_ROTATIONS);
 
-        // Tab 1 controls
+        // Tab 1 controls (Selection & Speech)
         CHECK(UIViews::OptionsOverlayView::HitTest(midPt(OptionsOverlayLayout::GetToggleRect(card, 0)), winW, winH, dpi, 1) == OPT_HIT_DBLCLK_LOOKUP);
         CHECK(UIViews::OptionsOverlayView::HitTest(midPt(OptionsOverlayLayout::GetSegmentedBtnRect(card, 2, 3, 5)), winW, winH, dpi, 1) == OPT_HIT_TTS_150X);
+        CHECK(UIViews::OptionsOverlayView::HitTest(midPt(OptionsOverlayLayout::GetSegmentedBtnRect(card, 3, 2, 4)), winW, winH, dpi, 1) == OPT_HIT_LASER_CYAN);
+        CHECK(UIViews::OptionsOverlayView::HitTest(midPt(OptionsOverlayLayout::GetToggleRect(card, 4)), winW, winH, dpi, 1) == OPT_HIT_AUTO_OCR);
 
-        // Tab 2 controls
-        CHECK(UIViews::OptionsOverlayView::HitTest(midPt(OptionsOverlayLayout::GetSegmentedBtnRect(card, 0, 0, 2)), winW, winH, dpi, 2) == OPT_HIT_SET_DEFAULT);
-        CHECK(UIViews::OptionsOverlayView::HitTest(midPt(OptionsOverlayLayout::GetSegmentedBtnRect(card, 2, 1, 2)), winW, winH, dpi, 2) == OPT_HIT_CLEAR_RECENT);
+        // Tab 2 controls (Print & OCR)
+        CHECK(UIViews::OptionsOverlayView::HitTest(midPt(OptionsOverlayLayout::GetSegmentedBtnRect(card, 0, 1, 5)), winW, winH, dpi, 2) == OPT_HIT_PRINT_PAPER_LETTER);
+        CHECK(UIViews::OptionsOverlayView::HitTest(midPt(OptionsOverlayLayout::GetSegmentedBtnRect(card, 1, 2, 3)), winW, winH, dpi, 2) == OPT_HIT_PRINT_ORIENT_LAND);
+        CHECK(UIViews::OptionsOverlayView::HitTest(midPt(OptionsOverlayLayout::GetSegmentedBtnRect(card, 2, 1, 2)), winW, winH, dpi, 2) == OPT_HIT_PRINT_SCALE_ACTUAL);
+        CHECK(UIViews::OptionsOverlayView::HitTest(midPt(OptionsOverlayLayout::GetSegmentedBtnRect(card, 3, 2, 3)), winW, winH, dpi, 2) == OPT_HIT_PRINT_MARGIN_NORMAL);
+        CHECK(UIViews::OptionsOverlayView::HitTest(midPt(OptionsOverlayLayout::GetSegmentedBtnRect(card, 4, 1, 2)), winW, winH, dpi, 2) == OPT_HIT_PRINT_COLOR_GRAY);
+        CHECK(UIViews::OptionsOverlayView::HitTest(midPt(OptionsOverlayLayout::GetSegmentedBtnRect(card, 5, 2, 3)), winW, winH, dpi, 2) == OPT_HIT_OCR_LANG_EN);
+
+        // Tab 3 controls (System & Privacy)
+        CHECK(UIViews::OptionsOverlayView::HitTest(midPt(OptionsOverlayLayout::GetSegmentedBtnRect(card, 0, 0, 2)), winW, winH, dpi, 3) == OPT_HIT_SET_DEFAULT);
+        CHECK(UIViews::OptionsOverlayView::HitTest(midPt(OptionsOverlayLayout::GetSegmentedBtnRect(card, 2, 1, 2)), winW, winH, dpi, 3) == OPT_HIT_CLEAR_RECENT);
+        CHECK(UIViews::OptionsOverlayView::HitTest(midPt(OptionsOverlayLayout::GetSegmentedBtnRect(card, 3, 0, 2)), winW, winH, dpi, 3) == OPT_HIT_DICT_OPEN_USER);
+        CHECK(UIViews::OptionsOverlayView::HitTest(midPt(OptionsOverlayLayout::GetSegmentedBtnRect(card, 3, 1, 2)), winW, winH, dpi, 3) == OPT_HIT_DICT_RELOAD_USER);
+    }
+
+    SUBCASE("RecentFilesController Rotation & Session Tab Persistence") {
+        const std::wstring recentKey = L"Software\\LightPDF\\UnitTestRecentOptions";
+        const std::wstring sessionKey = recentKey + L"\\Session";
+
+        std::vector<uint8_t> rots = { 1, 0, 3, 4 };
+        std::wstring encoded = RecentFilesController::SerializeRotations(rots);
+        CHECK(encoded == L"0:1,2:3");
+        auto decoded = RecentFilesController::DeserializeRotations(encoded, 4);
+        REQUIRE(decoded.size() == 4);
+        CHECK(decoded[0] == 1);
+        CHECK(decoded[1] == 0);
+        CHECK(decoded[2] == 3);
+        CHECK(decoded[3] == 0);
+        CHECK(RecentFilesController::SerializeRotations({ 0, 0, 4 }).empty());
+
+        RecentFilesController rec(recentKey);
+        rec.ClearRecentFiles();
+        rec.AddRecentFile(L"tests\\fixtures\\sample_2page.pdf", 2, 1);
+        rec.UpdatePageRotations(L"tests\\fixtures\\sample_2page.pdf", { 1, 2 });
+
+        RecentFilesController recReloaded(recentKey);
+        recReloaded.LoadFromRegistry();
+        REQUIRE(recReloaded.GetCount() == 1);
+        REQUIRE(recReloaded.GetItems()[0].pageRotations.size() == 2);
+        CHECK(recReloaded.GetItems()[0].pageRotations[0] == 1);
+        CHECK(recReloaded.GetItems()[0].pageRotations[1] == 2);
+
+        std::vector<std::wstring> tabs = { L"tests\\fixtures\\sample_1page.pdf", L"tests\\fixtures\\sample_2page.pdf" };
+        rec.SaveSessionTabs(tabs, 1);
+        std::vector<std::wstring> loadedTabs;
+        size_t loadedActive = 0;
+        CHECK(recReloaded.LoadSessionTabs(loadedTabs, loadedActive));
+        CHECK(loadedTabs.size() == 2);
+        CHECK(loadedActive == 1);
+
+        recReloaded.ClearSessionTabs();
+        CHECK_FALSE(recReloaded.LoadSessionTabs(loadedTabs, loadedActive));
+
+        recReloaded.ClearRecentFiles();
+        RegDeleteKeyW(HKEY_CURRENT_USER, sessionKey.c_str());
+        RegDeleteKeyW(HKEY_CURRENT_USER, recentKey.c_str());
+    }
+
+    SUBCASE("PrintPreviewDefaults Applied on Open & Dict Reload & OCR Language Filter") {
+        PrintPreviewController pp;
+        PrintPreviewDefaults defs;
+        defs.paperPresetIdx = 2; // Legal
+        defs.orientation = PrintUtils::PrintOrientationMode::Landscape;
+        defs.scaleMode = PrintUtils::PrintScaleMode::ActualSize;
+        defs.marginMode = PrintUtils::PrintMarginMode::Normal;
+        defs.colorMode = PrintUtils::PrintColorMode::Grayscale;
+        pp.Open(L"test.pdf", 3, 0, { L"Microsoft Print to PDF" }, 0, defs);
+        CHECK(pp.GetState().paperPresetIdx == 2);
+        CHECK(pp.GetState().orientation == PrintUtils::PrintOrientationMode::Landscape);
+        CHECK(pp.GetState().scaleMode == PrintUtils::PrintScaleMode::ActualSize);
+        CHECK(pp.GetState().marginMode == PrintUtils::PrintMarginMode::Normal);
+        CHECK(pp.GetState().colorMode == PrintUtils::PrintColorMode::Grayscale);
+
+        DictionaryEngine dict;
+        std::wstring dictPath = DictionaryEngine::FindDictionaryFile();
+        REQUIRE(!dictPath.empty());
+        REQUIRE(dict.Initialize(dictPath));
+        CHECK(dict.ReloadUserTerms());
+        CHECK(dict.GetUserTermCount() >= 3);
+
+        auto enOnly = CreateBilingualOcrEngines(OcrLanguagePreference::EnglishOnly);
+        CHECK(enOnly.arEngine == nullptr);
+        CHECK(enOnly.enEngine != nullptr);
     }
 }
 

@@ -29,6 +29,9 @@ public:
     /// @brief Accesses underlying offline dictionary engine.
     DictionaryEngine& GetDictEngine() { return m_dictEngine; }
 
+    /// @brief Const access to underlying offline dictionary engine.
+    const DictionaryEngine& GetDictEngine() const { return m_dictEngine; }
+
     /// @brief Returns render info descriptor for current dictionary card popup.
     const DictionaryCardRenderInfo& GetDictCardInfo() const { return m_dictCardInfo; }
 

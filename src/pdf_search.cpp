@@ -100,7 +100,8 @@ void PdfSearchEngine::StartSearch(
     bool ocrEnabled,
     winrt::Windows::Data::Pdf::PdfDocument doc,
     std::shared_ptr<PageTextCache> textCache,
-    std::vector<uint8_t> pageRotations
+    std::vector<uint8_t> pageRotations,
+    OcrLanguagePreference ocrLang
 ) {
     Cancel();
 
@@ -132,7 +133,8 @@ void PdfSearchEngine::StartSearch(
         ocrEnabled,
         doc,
         textCache,
-        std::move(pageRotations)
+        std::move(pageRotations),
+        ocrLang
     );
 }
 
@@ -279,30 +281,39 @@ std::wstring NormalizeArabic(const std::wstring& in, std::vector<size_t>* outCha
     return out;
 }
 
-BilingualOcrEngines CreateBilingualOcrEngines() {
+BilingualOcrEngines CreateBilingualOcrEngines(OcrLanguagePreference pref) {
     BilingualOcrEngines engines;
-    try {
-        auto arLang = winrt::Windows::Globalization::Language(L"ar-SA");
-        if (winrt::Windows::Media::Ocr::OcrEngine::IsLanguageSupported(arLang)) {
-            engines.arEngine = winrt::Windows::Media::Ocr::OcrEngine::TryCreateFromLanguage(arLang);
-        }
-        if (!engines.arEngine) {
-            auto arGen = winrt::Windows::Globalization::Language(L"ar");
-            if (winrt::Windows::Media::Ocr::OcrEngine::IsLanguageSupported(arGen)) {
-                engines.arEngine = winrt::Windows::Media::Ocr::OcrEngine::TryCreateFromLanguage(arGen);
-            }
-        }
-    } catch (...) {}
+    const bool wantArabic = (pref == OcrLanguagePreference::AutoBilingual || pref == OcrLanguagePreference::ArabicOnly);
+    const bool wantEnglish = (pref == OcrLanguagePreference::AutoBilingual || pref == OcrLanguagePreference::EnglishOnly);
 
-    try {
-        auto enLang = winrt::Windows::Globalization::Language(L"en-US");
-        if (winrt::Windows::Media::Ocr::OcrEngine::IsLanguageSupported(enLang)) {
-            engines.enEngine = winrt::Windows::Media::Ocr::OcrEngine::TryCreateFromLanguage(enLang);
-        }
-        if (!engines.enEngine) {
-            engines.enEngine = winrt::Windows::Media::Ocr::OcrEngine::TryCreateFromUserProfileLanguages();
-        }
-    } catch (...) {}
+    if (wantArabic) {
+        try {
+            auto arLang = winrt::Windows::Globalization::Language(L"ar-SA");
+            if (winrt::Windows::Media::Ocr::OcrEngine::IsLanguageSupported(arLang)) {
+                engines.arEngine = winrt::Windows::Media::Ocr::OcrEngine::TryCreateFromLanguage(arLang);
+            }
+            if (!engines.arEngine) {
+                auto arGen = winrt::Windows::Globalization::Language(L"ar");
+                if (winrt::Windows::Media::Ocr::OcrEngine::IsLanguageSupported(arGen)) {
+                    engines.arEngine = winrt::Windows::Media::Ocr::OcrEngine::TryCreateFromLanguage(arGen);
+                }
+            }
+        } catch (...) {}
+    }
+
+    if (wantEnglish || (pref == OcrLanguagePreference::ArabicOnly && !engines.arEngine)) {
+        try {
+            if (wantEnglish) {
+                auto enLang = winrt::Windows::Globalization::Language(L"en-US");
+                if (winrt::Windows::Media::Ocr::OcrEngine::IsLanguageSupported(enLang)) {
+                    engines.enEngine = winrt::Windows::Media::Ocr::OcrEngine::TryCreateFromLanguage(enLang);
+                }
+            }
+            if (!engines.enEngine) {
+                engines.enEngine = winrt::Windows::Media::Ocr::OcrEngine::TryCreateFromUserProfileLanguages();
+            }
+        } catch (...) {}
+    }
 
     return engines;
 }
@@ -525,7 +536,8 @@ void PdfSearchEngine::SearchWorker(
     bool ocrEnabled,
     winrt::Windows::Data::Pdf::PdfDocument doc,
     std::shared_ptr<PageTextCache> textCache,
-    std::vector<uint8_t> pageRotations
+    std::vector<uint8_t> pageRotations,
+    OcrLanguagePreference ocrLang
 ) {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
 
@@ -581,7 +593,7 @@ void PdfSearchEngine::SearchWorker(
 
             BilingualOcrEngines ocrEngines;
             if (ocrEnabled && doc) {
-                ocrEngines = CreateBilingualOcrEngines();
+                ocrEngines = CreateBilingualOcrEngines(ocrLang);
             }
 
             PdfPageText pageText;

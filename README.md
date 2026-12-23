@@ -4,7 +4,7 @@
 
 <p>
   <b>An ultra-fast, minimalist, hardware-accelerated PDF viewer for Windows.</b><br>
-  <sub>1,106 KB · 159 ms cold launch · 8.7 MB RAM · Zero runtime DLLs · C++20 · Direct2D/Direct3D 11</sub>
+  <sub>1,142 KB · 159 ms cold launch · 8.7 MB RAM · Zero runtime DLLs · C++20 · Direct2D/Direct3D 11</sub>
 </p>
 
 <p>
@@ -12,10 +12,10 @@
   <a href="https://www.microsoft.com/windows"><img src="https://img.shields.io/badge/platform-Windows_10%2F11-0078D6?style=flat-square" alt="Windows"></a>
   <a href="https://github.com/ashahin1/LightPDF/releases"><img src="https://img.shields.io/badge/release-v2.7.0-blue?style=flat-square" alt="Release"></a>
   <a href="https://github.com/ashahin1/LightPDF/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/ashahin1/LightPDF/build.yml?branch=main&label=CI&style=flat-square" alt="CI"></a>
-  <img src="https://img.shields.io/badge/binary-1106_KB-brightgreen?style=flat-square" alt="Size">
+  <img src="https://img.shields.io/badge/binary-1142_KB-brightgreen?style=flat-square" alt="Size">
   <img src="https://img.shields.io/badge/startup-159_ms-2196F3?style=flat-square" alt="Startup">
   <img src="https://img.shields.io/badge/RAM-8.7_MB-7B1FA2?style=flat-square" alt="RAM">
-  <img src="https://img.shields.io/badge/tests-39%20passed%20%7C%20772%20assertions-success?style=flat-square" alt="Tests">
+  <img src="https://img.shields.io/badge/tests-39%20passed%20%7C%20875%20assertions-success?style=flat-square" alt="Tests">
   <img src="https://img.shields.io/badge/DLLs-zero-4CAF50?style=flat-square" alt="Dependencies">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-9E9E9E?style=flat-square" alt="License"></a>
 </p>
@@ -122,7 +122,7 @@ Measured on Windows 11 x64 with cold execution and hardware performance counters
 
 | Metric | LightPDF | SumatraPDF | Adobe Acrobat | Microsoft Edge | Electron Viewers |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| **Binary Size** | **1,106 KB** | ~14 MB | ~250 MB | ~180 MB | ~120 MB |
+| **Binary Size** | **1,142 KB** | ~14 MB | ~250 MB | ~180 MB | ~120 MB |
 | **External DLLs** | **0** | 0 | 80+ | 50+ | 60+ |
 | **Cold Startup** | **159 ms** | ~180 ms | ~1,800 ms | ~950 ms | ~1,400 ms |
 | **Tab Forwarding** | **54 ms** | ~120 ms | ~1,200 ms | ~400 ms | ~850 ms |
@@ -136,7 +136,7 @@ Measured on Windows 11 x64 with cold execution and hardware performance counters
 
 ### ⚡ Ultra-Fast Hardware-Accelerated Engine
 - **Instant Launch**: Cold starts in **159 ms** &mdash; faster than any mainstream PDF reader.
-- **Compact Standalone Footprint**: Single **1,106 KB** standalone executable with zero external DLL dependencies and **8.7 MB** initial RAM (< 1.2 MB target / 1.5 MB ceiling).
+- **Compact Standalone Footprint**: Single **1,142 KB** standalone executable with zero external DLL dependencies and **8.7 MB** initial RAM (< 1.2 MB target / 1.5 MB ceiling).
 - **GPU Hardware Rendering**: Direct3D 11.1 + Direct2D 1.1 zero-copy pipeline via `IPdfRendererNative` + DXGI Flip Discard model.
 - **Chromeless Design**: No toolbars, ribbons, side panels, or telemetry &mdash; pure focus on your document.
 - **HiDPI Native**: Full PerMonitorV2 DPI awareness &mdash; razor-sharp on 4K, 8K, and mixed-scaling multi-monitor environments.
@@ -173,7 +173,7 @@ Measured on Windows 11 x64 with cold execution and hardware performance counters
 ### 🗣️ Native Read Aloud (TTS) & Technical Dictionary
 - **Bilingual Text-to-Speech**: Press `Ctrl+R` for high-fidelity speech playback with real-time visual word highlighting. Automatically routes Arabic to `Microsoft Naayf` and English to system voices via Windows OneCore & SAPI.
 - **Frosted Playback HUD**: Floating control bar with reading speed tuning (`Ctrl+[` / `]`), pause/resume (`Space`), sentence skipping (`←` / `→`), and automatic continuous multi-page reading.
-- **Offline Technical Dictionary**: Double-click or press `D` on any selected word for instant English-Arabic translation and definitions covering Computer Engineering, Architecture, Networks, Cybersecurity, and ABET terms &mdash; 100% offline.
+- **Offline Technical Dictionary**: Double-click or press `D` on any selected word for instant English-Arabic translation and definitions (**91,705** entries, including **2,002** specialized terms across Computer Architecture, Networks/IoT, AI/LLM, Cybersecurity, Cloud/DevOps, QA/Testing, Algorithms, and ABET/NCAAA) &mdash; 100% offline. Features PDF ligature/soft-hyphen normalization, irregular & multi-word stemming, O(log N) prefix suggestions on misses, and custom `dict/user_terms.txt` entries with optional `| <category>` tags.
 
 ### 📄 Native Searchable PDF Baking & Multilingual Search
 - **Searchable PDF Sandwich Export**: Press `Ctrl+S` / `Ctrl+Shift+S` to bake an invisible OCR text layer (`3 Tr` PDF sandwich) into scanned files via `Windows.Media.Ocr`. Supports atomic in-place overwrite or Save As with zero image recompression.
@@ -182,16 +182,11 @@ Measured on Windows 11 x64 with cold execution and hardware performance counters
 - **Interactive Direct2D Print Preview & Intelligent 300 DPI Printing**: Press `Ctrl+P` to open a split-pane, hardware-accelerated Print Preview modal featuring live page preview with instant range filtering (`All`, `Current`, `Custom` including `1-3, 5`, `odd`/`even`, open ranges), printer & paper size dropdowns (`A4`, `Letter`, `Legal`, `A3`, `A5`), native `Preferences...` (`DocumentPropertiesW`), **Auto (Per-Page)** mixed-orientation detection with hybrid `ResetDCW` + 90° fallback, `Fit` / `Actual (100%)` scaling, `None` / `Narrow` / `Normal` margins, `Color` / `Grayscale` preview & BT.709 output, safe copy resolution (preventing driver N x N multiplication), collation scheduling, cross-tab session isolation, `Esc` spool cancellation, and a `System Dialog...` (`PrintDlgExW`) fallback.
 
 ### ⚙️ Options & Preferences Dialog and Page Color Themes
-- **Tabbed Direct2D Options Modal (`Ctrl+,`)**: Centered, keyboard-accessible options dialog with categories for **View & Reading**, **Selection & Speech**, and **System & Privacy**.
-  - Default Zoom Mode (Fit Page, Fit Width, 100% Zoom).
-  - Continuous vertical scroll preference.
-  - Page Color Theme selection with instant live preview.
-  - Page memory toggle (remember and restore exact page position upon document reload).
-  - Double-click word dictionary lookup toggle.
-  - Right-click auto-select toggle (approach 1: context menu appears when text is selected; approach 2: auto-select nearest word).
-  - Auto-OCR scanned search trigger toggle.
-  - Default speech rate selector (`0.75x`, `1.0x`, `1.25x`, `1.5x`, `2.0x`).
-  - Recent files history retention toggle with registry cleanup.
+- **Tabbed Direct2D Options Modal (`Ctrl+,`)**: Centered, keyboard-accessible options dialog (`700 × 556 DIP`) with 4 categories: **View & Reading**, **Selection & Speech**, **Print & OCR**, and **System & Privacy**.
+  - **View & Reading**: Default Zoom Mode (Fit Page, Fit Width, 100%), Default Scroll Layout (Single Page, Continuous), Page Color Theme (Original, Night Dark, Sepia) with live preview, Resume Last Read Page, Restore Open Tabs on Launch, and Remember Page Rotations per document.
+  - **Selection & Speech**: Double-click word dictionary lookup, Right-click auto-select nearest word, Default Read Aloud Speed (`0.75x`, `1.0x`, `1.25x`, `1.5x`, `2.0x`), Default Laser Pointer Color (`Red`, `Green`, `Cyan`, `Gold`), and Auto-Enable OCR on Search.
+  - **Print & OCR**: Default Print Preview settings (Paper Size `A4`/`Letter`/`Legal`/`A3`/`A5`, Orientation `Auto`/`Portrait`/`Landscape`, Scale `Fit`/`100%`, Margins `None`/`Narrow`/`Normal`, Color `Color`/`Grayscale`) and OCR Language Engine (`Bilingual`, `Arabic`, `English`).
+  - **System & Privacy**: Windows Default PDF Viewer registration/unregistration, Keep Recent Files History toggle, Clear Recent History, and Custom Dictionary Terms (`dict\user_terms.txt` entry count, **Edit File**, and hot **Reload**).
 - **Hardware-Accelerated Page Color Themes (`Ctrl+I`)**: Direct2D Color Matrix Effect filters providing high-contrast, eye-friendly document reading:
   - **Original**: Standard document rendering.
   - **Night Dark**: Contrast-balanced inversion transforming white pages into dark charcoal (`#1c1f24`) and black text into soft warm white (`#ececee`), with theme-matched underlay and crisp outlines.
@@ -291,7 +286,7 @@ Press **`F1`** in-app to display the interactive, categorized Direct2D shortcuts
 | `Ctrl + A` | Select all text on current page |
 | `Ctrl + C` | Copy selected text to clipboard |
 | `D` / `Double Click` | Look up selected word in offline English-Arabic technical dictionary |
-| `Ctrl + P` | Print document (All / Current / Page Range) |
+| `Ctrl + P` | Open interactive Direct2D Print Preview modal (live preview, range, orientation, scale, margins, grayscale, copies, `System Dialog...`) |
 | `Ctrl + G` | Jump to specific page number |
 | `Ctrl + D` | Document properties (metadata, page count, PDF version) |
 | `Ctrl + ,` | Options & Preferences dialog (Tabbed Direct2D modal) |
@@ -384,6 +379,9 @@ The build system features an **intelligent incremental compilation and caching e
 # Full clean rebuild (rebuilds PCH and all translation units from scratch)
 .\build.ps1 -Rebuild
 
+# Full clean rebuild with AVX2 enabled
+.\build.ps1 -Rebuild -EnableAVX2
+
 # Clean all build artifacts (bin\obj, bin\LightPDF.exe, resources\app.res)
 .\build.ps1 -Clean
 ```
@@ -392,6 +390,7 @@ The build system features an **intelligent incremental compilation and caching e
 :: Command Prompt equivalents
 build.bat            :: Smart incremental build (< 0.5s when up to date)
 build.bat /rebuild   :: Full clean rebuild
+build.bat /avx2      :: Enable AVX2 instructions
 build.bat /clean     :: Clean build artifacts
 ```
 
@@ -403,7 +402,7 @@ build.bat /clean     :: Clean build artifacts
 | **Single File Modified** | 106.75 s | **13.17 s** | **8× faster** |
 | **Full Clean Rebuild** | 106.75 s | **21.39 s** | **5× faster** |
 
-Output: `bin\LightPDF.exe` (**1,034.0 KB** unsigned)
+Output: `bin\LightPDF.exe` (**1,142.0 KB** unsigned, AVX2 build)
 
 ### Compiler & Linker Flags
 
@@ -449,8 +448,8 @@ tests\run_tests.bat
 [LightPDF Test Runner] Executing 39 test cases...
 ===============================================================================
   Test Cases: 39 passed | 0 failed | 39 total
-  Assertions: 772 passed | 0 failed | 772 total
-  Elapsed:    ~9.4 s
+  Assertions: 875 passed | 0 failed | 875 total
+  Elapsed:    ~8.3 s
 ===============================================================================
 >>> ALL TESTS PASSED SUCCESSFULLY! <<<
 ```
@@ -526,7 +525,7 @@ Open `docs\html\index.html` in any web browser to view the interactive API refer
 ```
 LightPDF/
 ├── bin/
-│   ├── LightPDF.exe              # ~1,106 KB standalone binary (zero external DLLs, < 1.2 MB target / 1.5 MB ceiling)
+│   ├── LightPDF.exe              # ~1,142 KB standalone binary (zero external DLLs, < 1.2 MB target / 1.5 MB ceiling)
 │   ├── obj/                      # Intermediate build artifacts (ignored by git)
 │   └── dict/                     # Offline technical dictionary database
 │       └── en-ar.dat
@@ -566,7 +565,7 @@ LightPDF/
 │   │   ├── sample_2page.pdf
 │   │   └── sample_encrypted.pdf
 │   ├── doctest.h                 # Zero-overhead C++20 unit testing framework
-│   ├── unified_tests.cpp         # Complete test suite (36 test cases, 650 assertions, ~4s runtime)
+│   ├── unified_tests.cpp         # Complete test suite (39 test cases, 875 assertions, ~8.3s runtime)
 │   ├── run_test.ps1              # PowerShell incremental test runner (/W4 /permissive- /MP)
 │   ├── run_tests.bat             # CMD batch test compilation & execution script (/W4 /permissive-)
 │   ├── test_samples.ps1          # Automated multi-document benchmark test script

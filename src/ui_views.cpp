@@ -547,11 +547,11 @@ void HelpOverlayView::Render(
 
     // 4. Category Tabs
     static const wchar_t* tabLabels[5] = {
-        L"All (40)",
+        L"All (41)",
         L"Navigation (10)",
         L"Zoom & View (10)",
         L"Tabs & Files (10)",
-        L"Search & Tools (10)"
+        L"Search & Tools (11)"
     };
 
     for (int i = 0; i < 5; ++i) {
@@ -654,6 +654,7 @@ void HelpOverlayView::Render(
         { L"D / Double-Click",      L"Offline English-Arabic Dictionary" },
         { L"Ctrl + I",              L"Cycle page theme (Night / Sepia)" },
         { L"Ctrl + G / Ctrl + D",   L"Go to page / Document properties" },
+        { L"Ctrl + P",              L"Print Preview & Print document" },
         { L"Ctrl + ,",              L"Options & Preferences dialog" }
     };
 
@@ -696,7 +697,7 @@ void HelpOverlayView::Render(
         float curY1 = drawSection(col1Left, card.top + 86.0f, L"NAVIGATION", navItems, sizeof(navItems) / sizeof(navItems[0]));
         drawSection(col1Left, curY1 + 10.0f, L"TABS & FILES", tabItems, sizeof(tabItems) / sizeof(tabItems[0]));
 
-        // Right Column: Zoom & View (8) + Search & Tools (10)
+        // Right Column: Zoom & View (10) + Search & Tools (11)
         float curY2 = drawSection(col2Left, card.top + 86.0f, L"ZOOM & VIEW", zoomItems, sizeof(zoomItems) / sizeof(zoomItems[0]));
         drawSection(col2Left, curY2 + 10.0f, L"SEARCH & TOOLS", toolItems, sizeof(toolItems) / sizeof(toolItems[0]));
     } else {
@@ -1676,7 +1677,7 @@ int OptionsOverlayView::HitTest(POINT pt, UINT width, UINT height, float dpi, in
     if (inRect(OptionsOverlayLayout::GetResetBtnRect(card))) return OPT_HIT_RESET_BTN;
     if (inRect(OptionsOverlayLayout::GetDoneBtnRect(card)))  return OPT_HIT_DONE_BTN;
 
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 4; ++i) {
         if (inRect(OptionsOverlayLayout::GetCategoryTabRect(card, i))) {
             return OPT_HIT_TAB_VIEW + i;
         }
@@ -1693,18 +1694,44 @@ int OptionsOverlayView::HitTest(POINT pt, UINT width, UINT height, float dpi, in
             if (inRect(OptionsOverlayLayout::GetSegmentedBtnRect(card, 2, b, 3))) return OPT_HIT_THEME_ORIG + b;
         }
         if (inRect(OptionsOverlayLayout::GetToggleRect(card, 3))) return OPT_HIT_REMEMBER_PAGE;
+        if (inRect(OptionsOverlayLayout::GetToggleRect(card, 4))) return OPT_HIT_RESTORE_TABS;
+        if (inRect(OptionsOverlayLayout::GetToggleRect(card, 5))) return OPT_HIT_REMEMBER_ROTATIONS;
     } else if (activeCategory == 1) {
         if (inRect(OptionsOverlayLayout::GetToggleRect(card, 0))) return OPT_HIT_DBLCLK_LOOKUP;
         if (inRect(OptionsOverlayLayout::GetToggleRect(card, 1))) return OPT_HIT_RCLICK_SELECT;
         for (int b = 0; b < 5; ++b) {
             if (inRect(OptionsOverlayLayout::GetSegmentedBtnRect(card, 2, b, 5))) return OPT_HIT_TTS_075X + b;
         }
-        if (inRect(OptionsOverlayLayout::GetToggleRect(card, 3))) return OPT_HIT_AUTO_OCR;
+        for (int b = 0; b < 4; ++b) {
+            if (inRect(OptionsOverlayLayout::GetSegmentedBtnRect(card, 3, b, 4))) return OPT_HIT_LASER_RED + b;
+        }
+        if (inRect(OptionsOverlayLayout::GetToggleRect(card, 4))) return OPT_HIT_AUTO_OCR;
     } else if (activeCategory == 2) {
+        for (int b = 0; b < 5; ++b) {
+            if (inRect(OptionsOverlayLayout::GetSegmentedBtnRect(card, 0, b, 5))) return OPT_HIT_PRINT_PAPER_A4 + b;
+        }
+        for (int b = 0; b < 3; ++b) {
+            if (inRect(OptionsOverlayLayout::GetSegmentedBtnRect(card, 1, b, 3))) return OPT_HIT_PRINT_ORIENT_AUTO + b;
+        }
+        for (int b = 0; b < 2; ++b) {
+            if (inRect(OptionsOverlayLayout::GetSegmentedBtnRect(card, 2, b, 2))) return OPT_HIT_PRINT_SCALE_FIT + b;
+        }
+        for (int b = 0; b < 3; ++b) {
+            if (inRect(OptionsOverlayLayout::GetSegmentedBtnRect(card, 3, b, 3))) return OPT_HIT_PRINT_MARGIN_NONE + b;
+        }
+        for (int b = 0; b < 2; ++b) {
+            if (inRect(OptionsOverlayLayout::GetSegmentedBtnRect(card, 4, b, 2))) return OPT_HIT_PRINT_COLOR_ORIG + b;
+        }
+        for (int b = 0; b < 3; ++b) {
+            if (inRect(OptionsOverlayLayout::GetSegmentedBtnRect(card, 5, b, 3))) return OPT_HIT_OCR_LANG_AUTO + b;
+        }
+    } else if (activeCategory == 3) {
         if (inRect(OptionsOverlayLayout::GetSegmentedBtnRect(card, 0, 0, 2))) return OPT_HIT_SET_DEFAULT;
         if (inRect(OptionsOverlayLayout::GetSegmentedBtnRect(card, 0, 1, 2))) return OPT_HIT_UNREGISTER;
         if (inRect(OptionsOverlayLayout::GetToggleRect(card, 1))) return OPT_HIT_KEEP_RECENT;
         if (inRect(OptionsOverlayLayout::GetSegmentedBtnRect(card, 2, 1, 2))) return OPT_HIT_CLEAR_RECENT;
+        if (inRect(OptionsOverlayLayout::GetSegmentedBtnRect(card, 3, 0, 2))) return OPT_HIT_DICT_OPEN_USER;
+        if (inRect(OptionsOverlayLayout::GetSegmentedBtnRect(card, 3, 1, 2))) return OPT_HIT_DICT_RELOAD_USER;
     }
 
     return OPT_HIT_CARD_BODY;
@@ -1739,12 +1766,13 @@ void OptionsOverlayView::Render(
     }
 
     // 4. Category Tabs
-    static const wchar_t* tabLabels[3] = {
+    static const wchar_t* tabLabels[4] = {
         L"View & Reading",
         L"Selection & Speech",
+        L"Print & OCR",
         L"System & Privacy"
     };
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 4; ++i) {
         D2D1_RECT_F tabR = OptionsOverlayLayout::GetCategoryTabRect(card, i);
         D2D1_ROUNDED_RECT rrTab = D2D1::RoundedRect(tabR, 5.0f, 5.0f);
         bool isAct = (info.activeCategory == i);
@@ -1764,8 +1792,8 @@ void OptionsOverlayView::Render(
 
     if (res.brushBorder) {
         ctx->DrawLine(
-            D2D1::Point2F(card.left + 24.0f, card.top + 88.0f),
-            D2D1::Point2F(card.right - 24.0f, card.top + 88.0f),
+            D2D1::Point2F(card.left + 24.0f, card.top + 86.0f),
+            D2D1::Point2F(card.right - 24.0f, card.top + 86.0f),
             res.brushBorder, 1.0f
         );
     }
@@ -1776,8 +1804,8 @@ void OptionsOverlayView::Render(
         if (res.brushRowBg) {
             ctx->FillRoundedRectangle(D2D1::RoundedRect(row, 8.0f, 8.0f), res.brushRowBg);
         }
-        D2D1_RECT_F tR = D2D1::RectF(row.left + 14.0f, row.top + 10.0f, row.right - 265.0f, row.top + 32.0f);
-        D2D1_RECT_F dR = D2D1::RectF(row.left + 14.0f, row.top + 32.0f, row.right - 265.0f, row.bottom - 8.0f);
+        D2D1_RECT_F tR = D2D1::RectF(row.left + 14.0f, row.top + 8.0f, row.right - 300.0f, row.top + 28.0f);
+        D2D1_RECT_F dR = D2D1::RectF(row.left + 14.0f, row.top + 28.0f, row.right - 300.0f, row.bottom - 6.0f);
         if (res.textFormatLabel && res.brushText) {
             ctx->DrawText(title, (UINT32)wcslen(title), res.textFormatLabel, tR, res.brushText);
         }
@@ -1844,6 +1872,12 @@ void OptionsOverlayView::Render(
 
         drawRowHeader(3, L"Resume Last Read Page", L"Reopen previously viewed documents at their last read page");
         drawToggle(3, s.rememberLastPage, OPT_HIT_REMEMBER_PAGE);
+
+        drawRowHeader(4, L"Restore Open Tabs on Launch", L"Reopen previously active tabs when starting without a file");
+        drawToggle(4, s.restoreOpenTabs, OPT_HIT_RESTORE_TABS);
+
+        drawRowHeader(5, L"Remember Page Rotations", L"Save and restore per-page rotations for recent documents");
+        drawToggle(5, s.rememberPageRotations, OPT_HIT_REMEMBER_ROTATIONS);
     } else if (info.activeCategory == 1) {
         drawRowHeader(0, L"Double-Click Word Lookup", L"Automatically show offline EN-AR dictionary card on double-click");
         drawToggle(0, s.doubleClickLookup, OPT_HIT_DBLCLK_LOOKUP);
@@ -1858,9 +1892,45 @@ void OptionsOverlayView::Render(
         drawSegmentedBtn(2, 3, 5, L"1.5x",  s.defaultTtsRate == 2,  OPT_HIT_TTS_150X);
         drawSegmentedBtn(2, 4, 5, L"2.0x",  s.defaultTtsRate == 4,  OPT_HIT_TTS_200X);
 
-        drawRowHeader(3, L"Auto-Enable OCR on Search", L"Automatically enable OCR fallback when searching scanned PDFs");
-        drawToggle(3, s.autoOcrSearch, OPT_HIT_AUTO_OCR);
+        drawRowHeader(3, L"Default Laser Pointer Color", L"Initial laser color when activating presenter mode (L)");
+        drawSegmentedBtn(3, 0, 4, L"Red",   s.defaultLaserColor == 0, OPT_HIT_LASER_RED);
+        drawSegmentedBtn(3, 1, 4, L"Green", s.defaultLaserColor == 1, OPT_HIT_LASER_GREEN);
+        drawSegmentedBtn(3, 2, 4, L"Cyan",  s.defaultLaserColor == 2, OPT_HIT_LASER_CYAN);
+        drawSegmentedBtn(3, 3, 4, L"Gold",  s.defaultLaserColor == 3, OPT_HIT_LASER_GOLD);
+
+        drawRowHeader(4, L"Auto-Enable OCR on Search", L"Automatically enable OCR fallback when searching scanned PDFs");
+        drawToggle(4, s.autoOcrSearch, OPT_HIT_AUTO_OCR);
     } else if (info.activeCategory == 2) {
+        drawRowHeader(0, L"Default Paper Size", L"Initial paper preset selected in Print Preview (Ctrl+P)");
+        drawSegmentedBtn(0, 0, 5, L"A4",     s.defaultPrintPaper == 0, OPT_HIT_PRINT_PAPER_A4);
+        drawSegmentedBtn(0, 1, 5, L"Letter", s.defaultPrintPaper == 1, OPT_HIT_PRINT_PAPER_LETTER);
+        drawSegmentedBtn(0, 2, 5, L"Legal",  s.defaultPrintPaper == 2, OPT_HIT_PRINT_PAPER_LEGAL);
+        drawSegmentedBtn(0, 3, 5, L"A3",     s.defaultPrintPaper == 3, OPT_HIT_PRINT_PAPER_A3);
+        drawSegmentedBtn(0, 4, 5, L"A5",     s.defaultPrintPaper == 4, OPT_HIT_PRINT_PAPER_A5);
+
+        drawRowHeader(1, L"Default Orientation", L"Initial page orientation mode in Print Preview");
+        drawSegmentedBtn(1, 0, 3, L"Auto",      s.defaultPrintOrientation == PrintUtils::PrintOrientationMode::Auto,      OPT_HIT_PRINT_ORIENT_AUTO);
+        drawSegmentedBtn(1, 1, 3, L"Portrait",  s.defaultPrintOrientation == PrintUtils::PrintOrientationMode::Portrait,  OPT_HIT_PRINT_ORIENT_PORT);
+        drawSegmentedBtn(1, 2, 3, L"Landscape", s.defaultPrintOrientation == PrintUtils::PrintOrientationMode::Landscape, OPT_HIT_PRINT_ORIENT_LAND);
+
+        drawRowHeader(2, L"Default Print Scale", L"Fit pages to printable bounds or print at actual size");
+        drawSegmentedBtn(2, 0, 2, L"Fit",  s.defaultPrintScale == PrintUtils::PrintScaleMode::FitToPage,  OPT_HIT_PRINT_SCALE_FIT);
+        drawSegmentedBtn(2, 1, 2, L"100%", s.defaultPrintScale == PrintUtils::PrintScaleMode::ActualSize, OPT_HIT_PRINT_SCALE_ACTUAL);
+
+        drawRowHeader(3, L"Default Print Margins", L"Extra whitespace added inside printable paper area");
+        drawSegmentedBtn(3, 0, 3, L"None",   s.defaultPrintMargins == PrintUtils::PrintMarginMode::None,   OPT_HIT_PRINT_MARGIN_NONE);
+        drawSegmentedBtn(3, 1, 3, L"Narrow", s.defaultPrintMargins == PrintUtils::PrintMarginMode::Narrow, OPT_HIT_PRINT_MARGIN_NARROW);
+        drawSegmentedBtn(3, 2, 3, L"Normal", s.defaultPrintMargins == PrintUtils::PrintMarginMode::Normal, OPT_HIT_PRINT_MARGIN_NORMAL);
+
+        drawRowHeader(4, L"Default Print Color", L"Initial color output mode in Print Preview");
+        drawSegmentedBtn(4, 0, 2, L"Color",     s.defaultPrintColor == PrintUtils::PrintColorMode::Color,     OPT_HIT_PRINT_COLOR_ORIG);
+        drawSegmentedBtn(4, 1, 2, L"Grayscale", s.defaultPrintColor == PrintUtils::PrintColorMode::Grayscale, OPT_HIT_PRINT_COLOR_GRAY);
+
+        drawRowHeader(5, L"OCR Language Engine", L"Language engine mode for scanned PDF search, TTS, and baking");
+        drawSegmentedBtn(5, 0, 3, L"Bilingual", s.ocrLanguage == OcrLanguagePreference::AutoBilingual, OPT_HIT_OCR_LANG_AUTO);
+        drawSegmentedBtn(5, 1, 3, L"Arabic",    s.ocrLanguage == OcrLanguagePreference::ArabicOnly,    OPT_HIT_OCR_LANG_AR);
+        drawSegmentedBtn(5, 2, 3, L"English",   s.ocrLanguage == OcrLanguagePreference::EnglishOnly,   OPT_HIT_OCR_LANG_EN);
+    } else if (info.activeCategory == 3) {
         drawRowHeader(0, L"Default PDF Viewer", L"Register LightPDF in Windows Default Apps for .pdf files");
         drawSegmentedBtn(0, 0, 2, L"Set Default", false, OPT_HIT_SET_DEFAULT);
         drawSegmentedBtn(0, 1, 2, L"Unregister",  false, OPT_HIT_UNREGISTER);
@@ -1871,6 +1941,11 @@ void OptionsOverlayView::Render(
         std::wstring histDesc = L"Remove all saved entries from recent list (" + std::to_wstring(info.recentCount) + L" stored)";
         drawRowHeader(2, L"Clear Recent History", histDesc.c_str());
         drawSegmentedBtn(2, 1, 2, L"Clear History", false, OPT_HIT_CLEAR_RECENT);
+
+        std::wstring dictDesc = std::to_wstring(info.dictEntryCount) + L" terms (+" + std::to_wstring(info.userTermCount) + L" custom) \x2022 dict\\user_terms.txt";
+        drawRowHeader(3, L"Custom Dictionary Terms", dictDesc.c_str());
+        drawSegmentedBtn(3, 0, 2, L"Edit File", false, OPT_HIT_DICT_OPEN_USER);
+        drawSegmentedBtn(3, 1, 2, L"Reload",    false, OPT_HIT_DICT_RELOAD_USER);
     }
 
     // 6. Footer Divider & Action Buttons

@@ -67,6 +67,12 @@ public:
     /// @brief Sets OCR fallback mode explicitly.
     void SetOcrEnabled(bool enabled) { m_searchOcrEnabled = enabled; InvalidateHighlights(); }
 
+    /// @brief Sets preferred OCR language engine mode for scanned document search.
+    void SetOcrLanguage(OcrLanguagePreference lang) { m_ocrLanguage = lang; }
+
+    /// @brief Returns preferred OCR language engine mode.
+    OcrLanguagePreference GetOcrLanguage() const { return m_ocrLanguage; }
+
     /// @brief Returns 1-based index of hovered button in search bar (0=none).
     int GetHoveredButton() const { return m_searchHoveredBtn; }
 
@@ -131,6 +137,7 @@ private:
     std::wstring m_searchQuery;
     bool m_searchMatchCase = false;
     bool m_searchOcrEnabled = false;
+    OcrLanguagePreference m_ocrLanguage = OcrLanguagePreference::AutoBilingual;
     bool m_searchDebouncePending = false;
     PdfSearchEngine m_searchEngine;
     int m_searchHoveredBtn = 0; // 0=body/none, 1=prev, 2=next, 3=case, 4=ocr, 5=close
