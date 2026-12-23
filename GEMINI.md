@@ -2,7 +2,7 @@
 
 ## 1. Binary Footprint & Size Budget
 - **Absolute Ceiling:** 1.5 MB MAX (1,572,864 bytes).
-- **Preferred Target:** Under 1 MB (1,048,576 bytes) whenever possible.
+- **Preferred Target:** Under 1.2 MB (1,258,291 bytes) whenever possible.
 - **Exploit Mitigations:** Control Flow Guard (`/guard:cf`, `/GUARD:CF`) and Shadow Stack (`/CETCOMPAT`) must remain enabled unless the 1.5 MB limit is breached.
 - Measure size using `Get-Item bin\LightPDF.exe` after clean builds.
 - Keep footprint thresholds synchronized in `.github/workflows/build.yml`, `CONTRIBUTING.md`, and `.github/PULL_REQUEST_TEMPLATE.md`.

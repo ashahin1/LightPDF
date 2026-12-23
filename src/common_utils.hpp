@@ -10,6 +10,7 @@
 #endif
 
 #include <windows.h>
+#include <commdlg.h>
 #include <d2d1.h>
 #include <cmath>
 #include <cstdint>
@@ -18,6 +19,8 @@
 #include <string_view>
 #include <vector>
 #include <algorithm>
+#include <mutex>
+#include <cwctype>
 
 /**
  * @namespace DpiUtils
@@ -145,6 +148,217 @@ namespace ClipboardUtils {
  * @brief Utilities for document print orientation detection, copy count resolution, and spool page scheduling.
  */
 namespace PrintUtils {
+    /// @brief Page selection mode inside the Direct2D Print Preview dialog.
+    enum class PrintPageRangeMode {
+        All,     ///< Print every page in the document
+        Current, ///< Print only the currently viewed document page
+        Custom   ///< Print pages specified by a custom range expression
+    };
+
+    /// @brief Paper orientation mode inside the Direct2D Print Preview dialog.
+    enum class PrintOrientationMode {
+        Auto,      ///< Automatically match each page's orientation (hybrid ResetDCW + fallback)
+        Portrait,  ///< Force portrait orientation for all printed pages
+        Landscape  ///< Force landscape orientation for all printed pages
+    };
+
+    /// @brief Scaling mode applied when fitting a PDF page onto the printable paper region.
+    enum class PrintScaleMode {
+        FitToPage, ///< Uniformly scale page to fit completely inside printable margins
+        ActualSize ///< Print at 1:1 physical dimensions (72 PDF pt = 1 inch), centered and clipped
+    };
+
+    /// @brief Margin preset applied around the printable paper area.
+    enum class PrintMarginMode {
+        None,   ///< Zero extra margin (PDFs typically carry their own margins)
+        Narrow, ///< 0.25 inch (6.35 mm) margin on all sides
+        Normal  ///< 0.50 inch (12.7 mm) margin on all sides
+    };
+
+    /// @brief Color rendering mode for preview and print spooling.
+    enum class PrintColorMode {
+        Color,     ///< Preserve original full-color document output
+        Grayscale  ///< Convert output to ITU-R BT.709 grayscale luminance
+    };
+
+    /// @brief Metadata describing a standard physical paper size preset.
+    struct PaperPreset {
+        short dmPaperCode;   ///< Win32 DMPAPER_* identifier for DEVMODEW
+        const wchar_t* name; ///< Display label shown in the dropdown and footer
+        float widthMm;       ///< Portrait sheet width in millimeters
+        float heightMm;      ///< Portrait sheet height in millimeters
+    };
+
+    /**
+     * @brief Returns the built-in standard paper size presets (A4, Letter, Legal, A3, A5).
+     * @return Reference to a static vector of supported paper presets.
+     */
+    inline const std::vector<PaperPreset>& GetPaperPresets() {
+        static const std::vector<PaperPreset> presets = {
+            { DMPAPER_A4,     L"A4 (210 \x00D7 297 mm)",      210.0f, 297.0f },
+            { DMPAPER_LETTER, L"Letter (8.5 \x00D7 11 in)",   215.9f, 279.4f },
+            { DMPAPER_LEGAL,  L"Legal (8.5 \x00D7 14 in)",    215.9f, 355.6f },
+            { DMPAPER_A3,     L"A3 (297 \x00D7 420 mm)",      297.0f, 420.0f },
+            { DMPAPER_A5,     L"A5 (148 \x00D7 210 mm)",      148.0f, 210.0f }
+        };
+        return presets;
+    }
+
+    /**
+     * @brief Parses a user-entered PDF page range expression into unique 0-based page indices.
+     *
+     * Supports comma/semicolon-separated tokens including single pages (`5`), ascending or
+     * descending ranges (`2-5`, `5-2`), open-ended ranges (`-4`, `3-`), and case-insensitive
+     * keywords (`odd`, `even`, `all`). Duplicate pages are removed while preserving order.
+     *
+     * @param input Raw range expression entered by the user.
+     * @param totalPages Total page count of the document.
+     * @param outPages Receives ordered, deduplicated 0-based page indices on success.
+     * @param outError Optional pointer receiving a human-readable validation error on failure.
+     * @return true if the expression is valid and yields at least one page, false otherwise.
+     */
+    inline bool ParsePageRange(
+        const std::wstring& input,
+        uint32_t totalPages,
+        std::vector<uint32_t>& outPages,
+        std::wstring* outError = nullptr
+    ) {
+        outPages.clear();
+        if (outError) outError->clear();
+
+        if (totalPages == 0) {
+            if (outError) *outError = L"Document has no pages.";
+            return false;
+        }
+
+        auto trim = [](std::wstring_view sv) -> std::wstring_view {
+            while (!sv.empty() && std::iswspace(sv.front())) sv.remove_prefix(1);
+            while (!sv.empty() && std::iswspace(sv.back())) sv.remove_suffix(1);
+            return sv;
+        };
+
+        auto parsePositiveUint = [](std::wstring_view sv, uint64_t& outVal) -> bool {
+            sv = sv;
+            while (!sv.empty() && std::iswspace(sv.front())) sv.remove_prefix(1);
+            while (!sv.empty() && std::iswspace(sv.back())) sv.remove_suffix(1);
+            if (sv.empty()) return false;
+            uint64_t val = 0;
+            for (wchar_t ch : sv) {
+                if (ch < L'0' || ch > L'9') return false;
+                if (val <= 1000000000ULL) {
+                    val = val * 10ULL + static_cast<uint64_t>(ch - L'0');
+                }
+            }
+            outVal = val;
+            return true;
+        };
+
+        std::wstring_view trimmedAll = trim(input);
+        if (trimmedAll.empty()) {
+            if (outError) *outError = L"Enter page numbers (e.g. 1-3, 5).";
+            return false;
+        }
+
+        std::vector<bool> seen(totalPages, false);
+        auto addPage1Based = [&](uint32_t p1) {
+            if (p1 >= 1 && p1 <= totalPages && !seen[p1 - 1]) {
+                seen[p1 - 1] = true;
+                outPages.push_back(p1 - 1);
+            }
+        };
+
+        size_t pos = 0;
+        while (pos <= trimmedAll.size()) {
+            size_t sep = trimmedAll.find_first_of(L",;", pos);
+            std::wstring_view rawTok = (sep == std::wstring_view::npos)
+                ? trimmedAll.substr(pos)
+                : trimmedAll.substr(pos, sep - pos);
+            std::wstring_view tok = trim(rawTok);
+
+            if (!tok.empty()) {
+                std::wstring lower;
+                lower.reserve(tok.size());
+                for (wchar_t ch : tok) lower.push_back(static_cast<wchar_t>(std::towlower(ch)));
+
+                if (lower == L"all") {
+                    for (uint32_t p = 1; p <= totalPages; ++p) addPage1Based(p);
+                } else if (lower == L"odd") {
+                    for (uint32_t p = 1; p <= totalPages; p += 2) addPage1Based(p);
+                } else if (lower == L"even") {
+                    for (uint32_t p = 2; p <= totalPages; p += 2) addPage1Based(p);
+                } else {
+                    size_t dash = tok.find(L'-');
+                    if (dash != std::wstring_view::npos) {
+                        if (tok.find(L'-', dash + 1) != std::wstring_view::npos) {
+                            outPages.clear();
+                            if (outError) *outError = L"Invalid range syntax: \"" + std::wstring(tok) + L"\"";
+                            return false;
+                        }
+                        std::wstring_view lhs = trim(tok.substr(0, dash));
+                        std::wstring_view rhs = trim(tok.substr(dash + 1));
+                        if (lhs.empty() && rhs.empty()) {
+                            outPages.clear();
+                            if (outError) *outError = L"Invalid range: \"-\"";
+                            return false;
+                        }
+                        uint64_t startVal = 1;
+                        uint64_t endVal = totalPages;
+                        if (!lhs.empty()) {
+                            if (!parsePositiveUint(lhs, startVal) || startVal < 1) {
+                                outPages.clear();
+                                if (outError) *outError = L"Invalid start page in \"" + std::wstring(tok) + L"\"";
+                                return false;
+                            }
+                        }
+                        if (!rhs.empty()) {
+                            if (!parsePositiveUint(rhs, endVal) || endVal < 1) {
+                                outPages.clear();
+                                if (outError) *outError = L"Invalid end page in \"" + std::wstring(tok) + L"\"";
+                                return false;
+                            }
+                        }
+                        if (startVal > totalPages) {
+                            outPages.clear();
+                            if (outError) *outError = L"Page " + std::to_wstring(startVal) + L" exceeds document length (" + std::to_wstring(totalPages) + L").";
+                            return false;
+                        }
+                        if (endVal > totalPages) {
+                            outPages.clear();
+                            if (outError) *outError = L"Page " + std::to_wstring(endVal) + L" exceeds document length (" + std::to_wstring(totalPages) + L").";
+                            return false;
+                        }
+                        if (startVal > endVal) std::swap(startVal, endVal);
+                        for (uint64_t p = startVal; p <= endVal; ++p) {
+                            addPage1Based(static_cast<uint32_t>(p));
+                        }
+                    } else {
+                        uint64_t pageNum = 0;
+                        if (!parsePositiveUint(tok, pageNum) || pageNum < 1) {
+                            outPages.clear();
+                            if (outError) *outError = L"Invalid page number: \"" + std::wstring(tok) + L"\"";
+                            return false;
+                        }
+                        if (pageNum > totalPages) {
+                            outPages.clear();
+                            if (outError) *outError = L"Page " + std::to_wstring(pageNum) + L" exceeds document length (" + std::to_wstring(totalPages) + L").";
+                            return false;
+                        }
+                        addPage1Based(static_cast<uint32_t>(pageNum));
+                    }
+                }
+            }
+
+            if (sep == std::wstring_view::npos) break;
+            pos = sep + 1;
+        }
+
+        if (outPages.empty()) {
+            if (outError) *outError = L"No pages matched the specified range.";
+            return false;
+        }
+        return true;
+    }
+
     /**
      * @brief Determines whether a PDF page should default to landscape or portrait orientation.
      * @param pageSize Page dimensions in points / DIPs.
@@ -152,6 +366,76 @@ namespace PrintUtils {
      */
     inline short DetectOrientation(D2D1_SIZE_F pageSize) {
         return (pageSize.width > pageSize.height) ? DMORIENT_LANDSCAPE : DMORIENT_PORTRAIT;
+    }
+
+    /**
+     * @brief Creates a valid PRINTDLGEXW descriptor for silent default-printer DEVMODE retrieval.
+     * @param hwnd Owner window handle required by PrintDlgExW.
+     * @return Zero-initialized PRINTDLGEXW configured with PD_RETURNDEFAULT | PD_NOPAGENUMS and START_PAGE_GENERAL.
+     */
+    inline PRINTDLGEXW MakeDefaultPrinterQuery(HWND hwnd) {
+        PRINTDLGEXW pdInit = {};
+        pdInit.lStructSize = sizeof(PRINTDLGEXW);
+        pdInit.hwndOwner = hwnd;
+        pdInit.Flags = PD_RETURNDEFAULT | PD_NOPAGENUMS;
+        pdInit.nStartPage = START_PAGE_GENERAL;
+        return pdInit;
+    }
+
+    /**
+     * @brief Determines whether per-page automatic orientation switching should remain active.
+     * @param appliedInitialOrient True if the initial page orientation was successfully applied to the default DEVMODE.
+     * @param samePrinter True if the user printed to the same printer initialized before the dialog opened.
+     * @param initialOrient Orientation (DMORIENT_PORTRAIT/DMORIENT_LANDSCAPE) pre-selected before opening the dialog.
+     * @param returnedOrient Orientation returned in DEVMODEW after the user confirmed the dialog.
+     * @param returnedFields Bitfield flags from returned DEVMODEW (dmFields).
+     * @return True to auto-orient each page; false if the user explicitly overrode orientation on the same printer.
+     */
+    inline bool ShouldAutoOrientPerPage(
+        bool appliedInitialOrient,
+        bool samePrinter,
+        short initialOrient,
+        short returnedOrient,
+        DWORD returnedFields
+    ) {
+        if (!appliedInitialOrient || !samePrinter) {
+            return true;
+        }
+        if ((returnedFields & DM_ORIENTATION) != 0 && returnedOrient != initialOrient) {
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * @brief Computes the effective quarter-turn print rotation, adding a 90-degree fallback when paper and page orientations conflict.
+     * @param pageSize Intrinsic unrotated page dimensions.
+     * @param baseRotationTurns User/viewer clockwise quarter-turn rotation (0..3).
+     * @param paperPixelW Printable paper width in pixels (HORZRES).
+     * @param paperPixelH Printable paper height in pixels (VERTRES).
+     * @param allowAutoRotate True to auto-rotate 90 degrees clockwise when page and paper orientations differ.
+     * @return Normalized effective clockwise quarter-turn rotation in [0, 3].
+     */
+    inline uint8_t ResolveEffectivePrintRotation(
+        D2D1_SIZE_F pageSize,
+        uint8_t baseRotationTurns,
+        int paperPixelW,
+        int paperPixelH,
+        bool allowAutoRotate
+    ) {
+        uint8_t normTurns = static_cast<uint8_t>(baseRotationTurns & 3u);
+        if (!allowAutoRotate || paperPixelW <= 0 || paperPixelH <= 0 || paperPixelW == paperPixelH) {
+            return normTurns;
+        }
+        float w = ((normTurns & 1u) != 0u) ? pageSize.height : pageSize.width;
+        float h = ((normTurns & 1u) != 0u) ? pageSize.width : pageSize.height;
+        if (w <= 0.0f || h <= 0.0f || w == h) {
+            return normTurns;
+        }
+        if ((paperPixelW > paperPixelH) != (w > h)) {
+            return static_cast<uint8_t>((normTurns + 1u) & 3u);
+        }
+        return normTurns;
     }
 
     /**
@@ -199,6 +483,153 @@ namespace PrintUtils {
         }
         return schedule;
     }
+
+    /**
+     * @enum PrintSessionPhase
+     * @brief Lifecycle phase of a print job session.
+     */
+    enum class PrintSessionPhase {
+        Idle,       ///< No print dialog open and no background spooling active
+        DialogOpen, ///< Modal PrintDlgExW dialog is currently displayed for a document snapshot
+        Spooling    ///< User confirmed print; background thread is rendering and spooling pages
+    };
+
+    /**
+     * @class PrintSessionTracker
+     * @brief Thread-safe state machine enforcing single active print session isolation across tabs.
+     */
+    class PrintSessionTracker {
+    public:
+        /**
+         * @brief Attempts to transition from Idle to DialogOpen for the specified document.
+         * @param docName Display name of the document captured for this print session.
+         * @param outSessionId Receives the unique monotonic session identifier on success.
+         * @return true if the session transitioned to DialogOpen, false if another session is active.
+         */
+        bool TryBeginDialog(const std::wstring& docName, uint64_t& outSessionId) {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            if (m_phase != PrintSessionPhase::Idle) {
+                return false;
+            }
+            m_phase = PrintSessionPhase::DialogOpen;
+            m_sessionId = ++m_nextSessionId;
+            m_activeDocName = docName;
+            outSessionId = m_sessionId;
+            return true;
+        }
+
+        /**
+         * @brief Attempts to transition directly from Idle to Spooling for the specified document.
+         * @param docName Display name of the document being spooled.
+         * @param outSessionId Receives the unique monotonic session identifier on success.
+         * @return true if the session transitioned to Spooling, false if another session is active.
+         */
+        bool TryBeginSpooling(const std::wstring& docName, uint64_t& outSessionId) {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            if (m_phase != PrintSessionPhase::Idle) {
+                return false;
+            }
+            m_phase = PrintSessionPhase::Spooling;
+            m_sessionId = ++m_nextSessionId;
+            m_activeDocName = docName;
+            outSessionId = m_sessionId;
+            return true;
+        }
+
+        /**
+         * @brief Cancels an open print dialog session and returns the tracker to Idle.
+         * @param sessionId Session identifier returned by TryBeginDialog.
+         * @return true if the matching DialogOpen session was transitioned to Idle.
+         */
+        bool OnDialogCanceled(uint64_t sessionId) {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            if (m_phase != PrintSessionPhase::DialogOpen || m_sessionId != sessionId) {
+                return false;
+            }
+            m_phase = PrintSessionPhase::Idle;
+            m_activeDocName.clear();
+            return true;
+        }
+
+        /**
+         * @brief Transitions a matching DialogOpen session to Spooling after user confirmation.
+         * @param sessionId Session identifier returned by TryBeginDialog.
+         * @return true if the matching DialogOpen session was transitioned to Spooling.
+         */
+        bool OnDialogConfirmed(uint64_t sessionId) {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            if (m_phase != PrintSessionPhase::DialogOpen || m_sessionId != sessionId) {
+                return false;
+            }
+            m_phase = PrintSessionPhase::Spooling;
+            return true;
+        }
+
+        /**
+         * @brief Completes or aborts a matching Spooling session and returns the tracker to Idle.
+         * @param sessionId Session identifier returned by TryBeginDialog.
+         * @return true if the matching Spooling session was transitioned to Idle.
+         */
+        bool OnSpoolFinished(uint64_t sessionId) {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            if (m_phase != PrintSessionPhase::Spooling || m_sessionId != sessionId) {
+                return false;
+            }
+            m_phase = PrintSessionPhase::Idle;
+            m_activeDocName.clear();
+            return true;
+        }
+
+        /**
+         * @brief Returns the current lifecycle phase of the print session.
+         * @return Active PrintSessionPhase value.
+         */
+        PrintSessionPhase GetPhase() const {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            return m_phase;
+        }
+
+        /**
+         * @brief Returns the monotonic identifier of the current or most recently started session.
+         * @return Session identifier value.
+         */
+        uint64_t GetActiveSessionId() const {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            return m_sessionId;
+        }
+
+        /**
+         * @brief Returns the document name bound to the active print session (empty when Idle).
+         * @return Copy of the active document name string.
+         */
+        std::wstring GetActiveDocName() const {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            return m_activeDocName;
+        }
+
+        /**
+         * @brief Returns whether a modal print dialog is currently open.
+         * @return true when phase is DialogOpen.
+         */
+        bool IsDialogOpen() const {
+            return GetPhase() == PrintSessionPhase::DialogOpen;
+        }
+
+        /**
+         * @brief Returns whether any print session (dialog or spooling) is currently active.
+         * @return true when phase is not Idle.
+         */
+        bool IsActive() const {
+            return GetPhase() != PrintSessionPhase::Idle;
+        }
+
+    private:
+        mutable std::mutex m_mutex;
+        PrintSessionPhase m_phase = PrintSessionPhase::Idle;
+        uint64_t m_sessionId = 0;
+        uint64_t m_nextSessionId = 0;
+        std::wstring m_activeDocName;
+    };
 }
 
 /**

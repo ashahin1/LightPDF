@@ -66,7 +66,8 @@ $srcs = @(
     "src\recent_files_controller.cpp",
     "src\pdf_decryptor.cpp",
     "src\context_menu_controller.cpp",
-    "src\settings_controller.cpp"
+    "src\settings_controller.cpp",
+    "src\print_preview_controller.cpp"
 )
 
 $libs = @(
@@ -82,6 +83,7 @@ $libs = @(
     "ole32.lib",
     "shcore.lib",
     "windowscodecs.lib",
+    "winspool.lib",
     "advapi32.lib",
     "bcrypt.lib"
 )

@@ -18,6 +18,7 @@
 #include "d2d_renderer.hpp"
 #include "recent_files_controller.hpp"
 #include "settings_controller.hpp"
+#include "print_preview_controller.hpp"
 
 /**
  * @namespace UIViews
@@ -733,6 +734,89 @@ public:
      * @return Hit-test identifier (AboutHitId).
      */
     static int HitTest(POINT pt, UINT width, UINT height, float dpi);
+};
+
+// =========================================================================
+// 14. Print Preview Overlay View
+// =========================================================================
+
+/// @brief Pre-allocated brush, effect, and typography resources for the Print Preview modal.
+struct PrintPreviewResources {
+    ID2D1SolidColorBrush* brushBackdrop = nullptr;        ///< Modal backdrop scrim brush
+    ID2D1SolidColorBrush* brushShadow = nullptr;          ///< Card and paper drop shadow brush
+    ID2D1SolidColorBrush* brushCardBg = nullptr;          ///< Opaque card fill brush
+    ID2D1SolidColorBrush* brushBorder = nullptr;          ///< Divider and control border brush
+    ID2D1SolidColorBrush* brushText = nullptr;            ///< Primary text brush
+    ID2D1SolidColorBrush* brushSubText = nullptr;         ///< Muted secondary text brush
+    ID2D1SolidColorBrush* brushAccent = nullptr;          ///< Focused input and active pill accent brush
+    ID2D1SolidColorBrush* brushPrimaryBtn = nullptr;      ///< Primary Print button brush
+    ID2D1SolidColorBrush* brushPrimaryBtnHover = nullptr; ///< Primary Print button hover brush
+    ID2D1SolidColorBrush* brushBtnBg = nullptr;           ///< Secondary button / pill fill brush
+    ID2D1SolidColorBrush* brushBtnHover = nullptr;        ///< Secondary button / pill hover fill brush
+    ID2D1SolidColorBrush* brushActivePill = nullptr;      ///< Active segmented pill fill brush
+    ID2D1SolidColorBrush* brushInputBg = nullptr;         ///< Text input fill brush
+    ID2D1SolidColorBrush* brushDanger = nullptr;          ///< Validation error and close hover brush
+    ID2D1SolidColorBrush* brushPaper = nullptr;           ///< White simulated paper sheet brush
+    ID2D1Effect* colorMatrixEffect = nullptr;             ///< Optional D2D color matrix effect for grayscale preview
+
+    IDWriteTextFormat* textFormatTitle = nullptr;         ///< Dialog title format (leading)
+    IDWriteTextFormat* textFormatSubtitle = nullptr;      ///< Filename subtitle format (leading)
+    IDWriteTextFormat* textFormatSection = nullptr;       ///< Uppercase sidebar label format
+    IDWriteTextFormat* textFormatBtn = nullptr;           ///< Centered button and pill text format
+    IDWriteTextFormat* textFormatInput = nullptr;         ///< Leading input / dropdown text format
+    IDWriteTextFormat* textFormatClose = nullptr;         ///< Close [×] symbol format
+    IDWriteTextFormat* textFormatFooter = nullptr;        ///< Centered preview summary footer format
+};
+
+/// @brief Renders and hit-tests the interactive split-pane Direct2D Print Preview dialog.
+class PrintPreviewView {
+public:
+    /**
+     * @brief Renders the Print Preview modal card, live virtual paper sheet, and sidebar controls.
+     * @param ctx Active Direct2D device context (must be inside BeginDraw/EndDraw).
+     * @param state Current Print Preview state snapshot.
+     * @param previewBitmap Pre-rasterized bitmap for the previewed page (may be null).
+     * @param previewIntrinsicSize Unrotated page size in PDF points / DIPs.
+     * @param previewRotationTurns Clockwise quarter-turn viewer rotation (0..3).
+     * @param dipWidth Window client width in DIPs.
+     * @param dipHeight Window client height in DIPs.
+     * @param res Pre-allocated rendering resources.
+     * @param outHitBoxes Populated in z-order (front-most dropdown items appended last).
+     * @param outCardRect Receives the modal card bounding rectangle in DIPs.
+     * @param outDropdownRect Receives the active dropdown popup rectangle in DIPs (empty when closed).
+     * @param outPreviewAreaRect Receives the left preview pane rectangle in DIPs (for wheel paging).
+     */
+    static void Render(
+        ID2D1DeviceContext* ctx,
+        const PrintPreviewState& state,
+        ID2D1Bitmap1* previewBitmap,
+        D2D1_SIZE_F previewIntrinsicSize,
+        uint8_t previewRotationTurns,
+        float dipWidth,
+        float dipHeight,
+        const PrintPreviewResources& res,
+        std::vector<PrintPreviewHitBox>& outHitBoxes,
+        D2D1_RECT_F& outCardRect,
+        D2D1_RECT_F& outDropdownRect,
+        D2D1_RECT_F& outPreviewAreaRect
+    );
+
+    /**
+     * @brief Hit-tests client pixel coordinates against recorded Print Preview hit boxes in reverse z-order.
+     * @param pt Mouse point in client physical pixels.
+     * @param dpi Monitor DPI scale.
+     * @param hitBoxes Recorded hit boxes produced by the most recent Render call.
+     * @param cardRect Modal card rectangle in DIPs.
+     * @param outDropdownIdx Receives the hovered/clicked dropdown item index (or -1).
+     * @return Matching PrintPreviewUiId control identifier.
+     */
+    static PrintPreviewUiId HitTest(
+        POINT pt,
+        float dpi,
+        const std::vector<PrintPreviewHitBox>& hitBoxes,
+        D2D1_RECT_F cardRect,
+        int& outDropdownIdx
+    );
 };
 
 } // namespace UIViews

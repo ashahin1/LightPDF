@@ -31,6 +31,7 @@
 #include "recent_files_controller.hpp"
 #include "context_menu_controller.hpp"
 #include "settings_controller.hpp"
+#include "print_preview_controller.hpp"
 #include "supported_formats.hpp"
 
 /// @brief Windows message posted when an external process opens a file via IPC (single-instance).
@@ -45,6 +46,12 @@
 #define WM_APP_TTS_EVENT (WM_APP + 7)
 /// @brief Windows message posted when a Save As or Decrypted Save operation completes.
 #define WM_APP_SAVE_PDF_DONE (WM_APP + 8)
+/// @brief Windows message posted when the modal print dialog closes and owner window can be re-enabled.
+#define WM_APP_PRINT_DIALOG_DONE (WM_APP + 9)
+/// @brief Windows message posted by the background print worker to display a status toast on the UI thread.
+#define WM_APP_PRINT_STATUS (WM_APP + 10)
+/// @brief Windows message posted when the native Printer Preferences dialog closes.
+#define WM_APP_PRINTER_PREFS_DONE (WM_APP + 11)
 
 extern const wchar_t* WINDOW_CLASS_NAME;
 
@@ -112,6 +119,12 @@ private:
     void OpenFile(const std::wstring& path) { OpenTab(path); }
     void PromptOpenFile() { OpenFileDialog(); }
     void PromptPrint();
+    void OpenPrintPreview();
+    void ClosePrintPreview();
+    void HandlePrintPreviewClick(PrintPreviewUiId id, int dropdownIdx);
+    void OpenPrinterPreferences();
+    void ExecutePrintFromPreview();
+    void PromptSystemPrint();
     void PromptSaveAsPdf();
     void PromptSaveSearchablePdf(bool forceSaveAs = false);
     void PromptSaveDecryptedPdf();
@@ -255,6 +268,7 @@ private:
     ReadAloudController m_readAloudController;
     RecentFilesController m_recentController;
     SettingsController m_settingsController;
+    PrintPreviewController m_printPreviewController;
 
     bool m_justOpenedRecent = false;
 
@@ -353,6 +367,7 @@ private:
     PdfLink m_mouseDownLink;
 
     void ClearHoveredLink();
+    void ReleaseMouseInteractionState(bool releaseCapture = true);
     void ActivatePdfLink(const PdfLink& link);
     void PushNavHistory(DocumentTab* pTab);
     void NavigateBack();
@@ -363,9 +378,15 @@ private:
     std::thread m_dialogThread;
 
     // Printing state
-    std::atomic<bool> m_isPrinting{ false };
+    PrintUtils::PrintSessionTracker m_printSession;
     std::atomic<bool> m_cancelPrint{ false };
     std::thread m_printThread;
+    std::thread m_printPrefsThread;
+    std::mutex m_printPrefsMutex;
+    std::vector<BYTE> m_pendingPrinterPrefsDevMode;
+    std::mutex m_printStatusMutex;
+    std::wstring m_pendingPrintToast;
+    void PostPrintStatusToast(const std::wstring& message);
 
     // Searchable PDF Baking state
     std::atomic<bool> m_isBakingPdf{ false };

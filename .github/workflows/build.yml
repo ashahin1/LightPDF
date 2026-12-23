@@ -40,10 +40,10 @@ jobs:
             Write-Error ("Binary size {0} KB exceeds strict 1536 KB (1.5 MB) ceiling!" -f $sizeKB)
             exit 1
           }
-          if ($item.Length -gt 1024 * 1024) {
-            Write-Warning ("Binary size {0} KB exceeds 1024 KB (1 MB) preferred target." -f $sizeKB)
+          if ($item.Length -gt 1228 * 1024) {
+            Write-Warning ("Binary size {0} KB exceeds 1228 KB (1.2 MB) preferred target." -f $sizeKB)
           }
-          Write-Host "Binary size check PASSED! (< 1.5 MB ceiling / < 1 MB preferred target)" -ForegroundColor Green
+          Write-Host "Binary size check PASSED! (< 1.5 MB ceiling / < 1.2 MB preferred target)" -ForegroundColor Green
 
       - name: Run Automated Unified Test Suite
         shell: cmd

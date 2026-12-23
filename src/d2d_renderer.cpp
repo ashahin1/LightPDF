@@ -485,6 +485,12 @@ void D2DRenderer::DiscardDeviceResources() {
     m_brushTtsBarBtnHover = nullptr;
     m_brushTtsBarBtnActive = nullptr;
     m_colorMatrixEffect = nullptr;
+    m_printPreviewBitmap = nullptr;
+    m_printPreviewDocId = 0;
+    m_printPreviewPageIdx = UINT32_MAX;
+    m_printPreviewBmpW = 0;
+    m_printPreviewBmpH = 0;
+    m_printPreviewHasType3 = false;
     m_continuousPageCache.clear();
     m_printRenderTexture = nullptr;
     m_printStagingTexture = nullptr;
@@ -592,11 +598,13 @@ void D2DRenderer::RenderBlank(
     const PasswordOverlayRenderInfo* pPasswordOverlay,
     const LinkHoverRenderInfo* pLinkHover,
     const OptionsOverlayRenderInfo* pOptionsOverlay,
-    const AboutOverlayRenderInfo* pAboutOverlay
+    const AboutOverlayRenderInfo* pAboutOverlay,
+    const PrintPreviewRenderInfo* pPrintPreview
 ) {
     if (!m_d2dContext || !m_swapChain) return;
 
     std::lock_guard<std::mutex> lock(m_renderMutex);
+    EnsurePrintPreviewBitmapLocked(pPrintPreview);
 
     m_d2dContext->BeginDraw();
     m_d2dContext->SetTransform(D2D1::Matrix3x2F::Identity());
@@ -645,7 +653,7 @@ void D2DRenderer::RenderBlank(
         );
     }
 
-    DrawOverlays(tabs, isAddHovered, nullptr, showGoToPage, goToPageBuffer, 0, searchBar, help, docProps, &dictCard, &laser, &presenterBar, &ttsBar, pRecent, pPasswordOverlay, pLinkHover, pOptionsOverlay, pAboutOverlay);
+    DrawOverlays(tabs, isAddHovered, nullptr, showGoToPage, goToPageBuffer, 0, searchBar, help, docProps, &dictCard, &laser, &presenterBar, &ttsBar, pRecent, pPasswordOverlay, pLinkHover, pOptionsOverlay, pAboutOverlay, pPrintPreview);
 
     EndDrawAndPresent();
 }
@@ -761,12 +769,14 @@ void D2DRenderer::RenderPage(
     const LinkHoverRenderInfo* pLinkHover,
     const OptionsOverlayRenderInfo* pOptionsOverlay,
     const AboutOverlayRenderInfo* pAboutOverlay,
-    uint8_t rotationTurns
+    uint8_t rotationTurns,
+    const PrintPreviewRenderInfo* pPrintPreview
 ) {
     if (!m_d2dContext || !m_swapChain) return;
 
     if (!page) {
         std::lock_guard<std::mutex> lock(m_renderMutex);
+        EnsurePrintPreviewBitmapLocked(pPrintPreview);
         m_d2dContext->BeginDraw();
         m_d2dContext->SetTransform(D2D1::Matrix3x2F::Identity());
         m_d2dContext->Clear(D2D1::ColorF(0.12f, 0.12f, 0.12f, 1.0f));
@@ -788,7 +798,7 @@ void D2DRenderer::RenderPage(
             );
         }
 
-        DrawOverlays(tabs, isAddHovered, &scrollbar, showGoToPage, goToPageBuffer, totalPages, searchBar, help, docProps, &dictCard, &laser, &presenterBar, &ttsBar, pRecent, pPasswordOverlay, pLinkHover, pOptionsOverlay, pAboutOverlay);
+        DrawOverlays(tabs, isAddHovered, &scrollbar, showGoToPage, goToPageBuffer, totalPages, searchBar, help, docProps, &dictCard, &laser, &presenterBar, &ttsBar, pRecent, pPasswordOverlay, pLinkHover, pOptionsOverlay, pAboutOverlay, pPrintPreview);
         EndDrawAndPresent();
         return;
     }
@@ -829,7 +839,8 @@ void D2DRenderer::RenderPage(
         pPasswordOverlay,
         pLinkHover,
         pOptionsOverlay,
-        pAboutOverlay
+        pAboutOverlay,
+        pPrintPreview
     );
 }
 
@@ -858,11 +869,13 @@ void D2DRenderer::RenderContinuous(
     const PasswordOverlayRenderInfo* pPasswordOverlay,
     const LinkHoverRenderInfo* pLinkHover,
     const OptionsOverlayRenderInfo* pOptionsOverlay,
-    const AboutOverlayRenderInfo* pAboutOverlay
+    const AboutOverlayRenderInfo* pAboutOverlay,
+    const PrintPreviewRenderInfo* pPrintPreview
 ) {
     if (!m_d2dContext || !m_swapChain) return;
 
     std::lock_guard<std::mutex> lock(m_renderMutex);
+    EnsurePrintPreviewBitmapLocked(pPrintPreview);
 
     // Pre-pass: Rasterize any uncached visible pages to offscreen bitmaps before beginning main swapchain draw
     for (const auto& vp : visiblePages) {
@@ -1144,7 +1157,7 @@ void D2DRenderer::RenderContinuous(
     }
 
     // 6. Draw Overlays (Scrollbar, Search Bar, Tab Bar, Overlays)
-    DrawOverlays(tabs, isAddHovered, &scrollbar, showGoToPage, goToPageBuffer, totalPages, searchBar, help, docProps, &dictCard, &laser, &presenterBar, &ttsBar, pRecent, pPasswordOverlay, pLinkHover, pOptionsOverlay, pAboutOverlay);
+    DrawOverlays(tabs, isAddHovered, &scrollbar, showGoToPage, goToPageBuffer, totalPages, searchBar, help, docProps, &dictCard, &laser, &presenterBar, &ttsBar, pRecent, pPasswordOverlay, pLinkHover, pOptionsOverlay, pAboutOverlay, pPrintPreview);
 
     EndDrawAndPresent();
 }
@@ -1167,7 +1180,8 @@ void D2DRenderer::DrawOverlays(
     const PasswordOverlayRenderInfo* pPasswordOverlay,
     const LinkHoverRenderInfo* pLinkHover,
     const OptionsOverlayRenderInfo* pOptionsOverlay,
-    const AboutOverlayRenderInfo* pAboutOverlay
+    const AboutOverlayRenderInfo* pAboutOverlay,
+    const PrintPreviewRenderInfo* pPrintPreview
 ) {
     // 1. Draw Scrollbar
     if (pScrollbar && pScrollbar->visible) {
@@ -1265,12 +1279,18 @@ void D2DRenderer::DrawOverlays(
         DrawAboutOverlay(*pAboutOverlay);
     }
 
+    // 13c. Draw Print Preview Overlay if active (modal split-pane preview dialog)
+    if (pPrintPreview && pPrintPreview->pState && pPrintPreview->pState->visible) {
+        DrawPrintPreviewOverlay(*pPrintPreview);
+    }
+
     // 14. Draw Link Preview Pill if hovered (bottom-left status preview, non-modal)
     if (pLinkHover && pLinkHover->active && !pLinkHover->label.empty() &&
         !help.visible && !showGoToPage && !docProps.visible &&
         !(pPasswordOverlay && pPasswordOverlay->visible) &&
         !(pOptionsOverlay && pOptionsOverlay->visible) &&
         !(pAboutOverlay && pAboutOverlay->visible) &&
+        !(pPrintPreview && pPrintPreview->pState && pPrintPreview->pState->visible) &&
         !(pRecent && pRecent->showSwitcher)) {
         DrawLinkPreviewPill(*pLinkHover);
     }
@@ -1445,7 +1465,11 @@ bool D2DRenderer::PrintPageToHdc(
     HDC hdc,
     D2D1_SIZE_F pageSize,
     bool hasType3Font,
-    uint8_t rotationTurns
+    uint8_t rotationTurns,
+    bool allowAutoRotateFallback,
+    PrintUtils::PrintScaleMode scaleMode,
+    PrintUtils::PrintMarginMode marginMode,
+    PrintUtils::PrintColorMode colorMode
 ) {
     if (!m_d3dDevice || !m_d3dContext || (!hasType3Font && !m_pdfRenderer) || !m_d2dContext || !page) {
         return false;
@@ -1455,18 +1479,54 @@ bool D2DRenderer::PrintPageToHdc(
         return false;
     }
 
-    uint8_t normTurns = RotationUtils::NormalizeQuarterTurns(rotationTurns);
-    D2D1_SIZE_F dispSize = RotationUtils::GetRotatedSize(pageSize, normTurns);
-
     // 1. Query physical printer dimensions and DPI
     int pagePixelW = GetDeviceCaps(hdc, HORZRES);
     int pagePixelH = GetDeviceCaps(hdc, VERTRES);
+    int dpiX = GetDeviceCaps(hdc, LOGPIXELSX);
+    int dpiY = GetDeviceCaps(hdc, LOGPIXELSY);
+    int physW = GetDeviceCaps(hdc, PHYSICALWIDTH);
+    int physH = GetDeviceCaps(hdc, PHYSICALHEIGHT);
+    int offX = GetDeviceCaps(hdc, PHYSICALOFFSETX);
+    int offY = GetDeviceCaps(hdc, PHYSICALOFFSETY);
 
     if (pagePixelW <= 0 || pagePixelH <= 0) {
         return false;
     }
 
-    // 2. High-quality print raster target (300 DPI)
+    uint8_t normTurns = PrintUtils::ResolveEffectivePrintRotation(
+        pageSize, rotationTurns, pagePixelW, pagePixelH, allowAutoRotateFallback
+    );
+    D2D1_SIZE_F dispSize = RotationUtils::GetRotatedSize(pageSize, normTurns);
+
+    // 2. Compute printable margin area inside printer DC
+    float marginIn = 0.0f;
+    if (marginMode == PrintUtils::PrintMarginMode::Narrow) marginIn = 0.25f;
+    else if (marginMode == PrintUtils::PrintMarginMode::Normal) marginIn = 0.5f;
+
+    int targetLeft = 0;
+    int targetTop = 0;
+    int targetRight = pagePixelW;
+    int targetBottom = pagePixelH;
+    if (marginIn > 0.0f && dpiX > 0 && dpiY > 0) {
+        int mPixX = static_cast<int>(std::round(marginIn * static_cast<float>(dpiX)));
+        int mPixY = static_cast<int>(std::round(marginIn * static_cast<float>(dpiY)));
+        int fullW = (physW > 0) ? physW : pagePixelW;
+        int fullH = (physH > 0) ? physH : pagePixelH;
+        int l = (std::max)(0, mPixX - offX);
+        int t = (std::max)(0, mPixY - offY);
+        int r = (std::min)(pagePixelW, fullW - mPixX - offX);
+        int b = (std::min)(pagePixelH, fullH - mPixY - offY);
+        if (r > l && b > t) {
+            targetLeft = l;
+            targetTop = t;
+            targetRight = r;
+            targetBottom = b;
+        }
+    }
+    int areaW = (std::max)(1, targetRight - targetLeft);
+    int areaH = (std::max)(1, targetBottom - targetTop);
+
+    // 3. High-quality print raster target (300 DPI)
     float printDpi = 300.0f;
     float scale = printDpi / 72.0f;
     UINT32 renderW = (UINT32)std::round(dispSize.width * scale);
@@ -1487,20 +1547,26 @@ bool D2DRenderer::PrintPageToHdc(
     renderW = std::max(1u, renderW);
     renderH = std::max(1u, renderH);
 
-    // 3. Compute destination rectangle preserving aspect ratio centered on printable paper area
-    float paperAspect = (float)pagePixelW / (float)pagePixelH;
-    float pdfAspect = dispSize.width / dispSize.height;
-
+    // 4. Compute destination rectangle inside target printable area
     int destX = 0, destY = 0, destW = 0, destH = 0;
-    if (pdfAspect > paperAspect) {
-        destW = pagePixelW;
-        destH = (int)std::round((float)pagePixelW / pdfAspect);
-        destY = (pagePixelH - destH) / 2;
+    if (scaleMode == PrintUtils::PrintScaleMode::ActualSize) {
+        int effDpiX = (dpiX > 0) ? dpiX : 300;
+        int effDpiY = (dpiY > 0) ? dpiY : 300;
+        destW = (std::max)(1, static_cast<int>(std::round(dispSize.width * (static_cast<float>(effDpiX) / 72.0f))));
+        destH = (std::max)(1, static_cast<int>(std::round(dispSize.height * (static_cast<float>(effDpiY) / 72.0f))));
     } else {
-        destH = pagePixelH;
-        destW = (int)std::round((float)pagePixelH * pdfAspect);
-        destX = (pagePixelW - destW) / 2;
+        float paperAspect = (float)areaW / (float)areaH;
+        float pdfAspect = dispSize.width / dispSize.height;
+        if (pdfAspect > paperAspect) {
+            destW = areaW;
+            destH = (int)std::round((float)areaW / pdfAspect);
+        } else {
+            destH = areaH;
+            destW = (int)std::round((float)areaH * pdfAspect);
+        }
     }
+    destX = targetLeft + (areaW - destW) / 2;
+    destY = targetTop + (areaH - destH) / 2;
 
     // 4. Render and stage page pixels under m_renderMutex
     {
@@ -1579,7 +1645,7 @@ bool D2DRenderer::PrintPageToHdc(
                 params.BackgroundColor = D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f);
                 params.IgnoreHighContrast = FALSE;
 
-                m_pdfRenderer->RenderPageToDeviceContext(
+                HRESULT hrRender = m_pdfRenderer->RenderPageToDeviceContext(
                     (IUnknown*)winrt::get_abi(page),
                     m_d2dContext.Get(),
                     &params
@@ -1588,17 +1654,24 @@ bool D2DRenderer::PrintPageToHdc(
                 if (m_d2dTargetBitmap) {
                     m_d2dContext->SetTarget(m_d2dTargetBitmap.Get());
                 }
-                if (FAILED(hrEndRaw)) {
-                    return false;
+                if (FAILED(hrRender) || FAILED(hrEndRaw)) {
+                    rawBmp.Reset();
+                    if (!RasterizePageViaStream(page, rawW, rawH, rawBmp) || !rawBmp) {
+                        return false;
+                    }
                 }
             }
         }
+
+        ComPtr<ID2D1Bitmap1> fallbackBmp;
+        bool useFallback = false;
 
         m_d2dContext->SetTarget(m_printTargetBitmap.Get());
         m_d2dContext->BeginDraw();
         m_d2dContext->SetTransform(D2D1::Matrix3x2F::Identity());
         m_d2dContext->Clear(D2D1::ColorF(D2D1::ColorF::White));
 
+        HRESULT hrRenderDirect = S_OK;
         if (normTurns != 0 && rawBmp) {
             m_d2dContext->SetUnitMode(D2D1_UNIT_MODE_PIXELS);
             m_d2dContext->SetTransform(RotationUtils::BuildPageDisplayMatrix(
@@ -1622,14 +1695,30 @@ bool D2DRenderer::PrintPageToHdc(
             params.BackgroundColor = D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f);
             params.IgnoreHighContrast = FALSE;
 
-            m_pdfRenderer->RenderPageToDeviceContext(
+            hrRenderDirect = m_pdfRenderer->RenderPageToDeviceContext(
                 (IUnknown*)winrt::get_abi(page),
                 m_d2dContext.Get(),
                 &params
             );
+            if (FAILED(hrRenderDirect)) {
+                useFallback = true;
+            }
         }
 
         HRESULT hr = m_d2dContext->EndDraw();
+
+        if ((useFallback || FAILED(hr)) && normTurns == 0 && !hasType3Font) {
+            if (RasterizePageViaStream(page, renderW, renderH, fallbackBmp) && fallbackBmp) {
+                m_d2dContext->SetTarget(m_printTargetBitmap.Get());
+                m_d2dContext->BeginDraw();
+                m_d2dContext->SetTransform(D2D1::Matrix3x2F::Identity());
+                m_d2dContext->Clear(D2D1::ColorF(D2D1::ColorF::White));
+                m_d2dContext->SetUnitMode(D2D1_UNIT_MODE_PIXELS);
+                m_d2dContext->DrawBitmap(fallbackBmp.Get(), D2D1::RectF(0.0f, 0.0f, (float)renderW, (float)renderH));
+                m_d2dContext->SetUnitMode(D2D1_UNIT_MODE_DIPS);
+                hr = m_d2dContext->EndDraw();
+            }
+        }
 
         // Restore screen target bitmap immediately
         if (m_d2dTargetBitmap) {
@@ -1657,7 +1746,23 @@ bool D2DRenderer::PrintPageToHdc(
         m_d3dContext->Unmap(m_printStagingTexture.Get(), 0);
     }
 
-    // 8. Transfer to Printer HDC via StretchDIBits without holding m_renderMutex!
+    // 8. Optional thread-safe ITU-R BT.709 grayscale luminance pass outside m_renderMutex
+    if (colorMode == PrintUtils::PrintColorMode::Grayscale) {
+        uint8_t* pBuf = m_printPixelBuffer.data();
+        size_t totalPixels = static_cast<size_t>(renderW) * static_cast<size_t>(renderH);
+        for (size_t i = 0; i < totalPixels; ++i) {
+            size_t off = i * 4;
+            uint8_t b = pBuf[off + 0];
+            uint8_t g = pBuf[off + 1];
+            uint8_t r = pBuf[off + 2];
+            uint8_t lum = static_cast<uint8_t>((54u * r + 183u * g + 19u * b) >> 8);
+            pBuf[off + 0] = lum;
+            pBuf[off + 1] = lum;
+            pBuf[off + 2] = lum;
+        }
+    }
+
+    // 9. Transfer to Printer HDC via StretchDIBits without holding m_renderMutex!
     BITMAPINFO bmi = {};
     bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
     bmi.bmiHeader.biWidth = (LONG)renderW;
@@ -1665,6 +1770,11 @@ bool D2DRenderer::PrintPageToHdc(
     bmi.bmiHeader.biPlanes = 1;
     bmi.bmiHeader.biBitCount = 32;
     bmi.bmiHeader.biCompression = BI_RGB;
+
+    int savedDc = SaveDC(hdc);
+    if (scaleMode == PrintUtils::PrintScaleMode::ActualSize || marginIn > 0.0f) {
+        IntersectClipRect(hdc, targetLeft, targetTop, targetRight, targetBottom);
+    }
 
     SetStretchBltMode(hdc, HALFTONE);
     SetBrushOrgEx(hdc, 0, 0, nullptr);
@@ -1678,6 +1788,10 @@ bool D2DRenderer::PrintPageToHdc(
         DIB_RGB_COLORS,
         SRCCOPY
     );
+
+    if (savedDc > 0) {
+        RestoreDC(hdc, savedDc);
+    }
 
     return scanlines > 0;
 }
@@ -1952,4 +2066,144 @@ void D2DRenderer::DrawAboutOverlay(const AboutOverlayRenderInfo& aboutInfo) {
 
 int D2DRenderer::HitTestAboutOverlay(POINT pt) const {
     return UIViews::AboutOverlayView::HitTest(pt, m_width, m_height, m_dpi);
+}
+
+void D2DRenderer::EnsurePrintPreviewBitmapLocked(const PrintPreviewRenderInfo* pPrintPreview) {
+    // Caller must hold m_renderMutex and must NOT be inside BeginDraw/EndDraw.
+    if (!pPrintPreview || !pPrintPreview->pState || !pPrintPreview->pState->visible ||
+        !pPrintPreview->page || !m_d2dContext ||
+        pPrintPreview->intrinsicPageSize.width <= 0.0f ||
+        pPrintPreview->intrinsicPageSize.height <= 0.0f) {
+        return;
+    }
+
+    // Target crisp preview resolution capped at 1200 px on the longest side
+    float maxSide = (std::max)(pPrintPreview->intrinsicPageSize.width, pPrintPreview->intrinsicPageSize.height);
+    float targetScale = (std::min)(2.0f, 1100.0f / (std::max)(1.0f, maxSide));
+    UINT32 renderW = (std::max)(1u, static_cast<UINT32>(std::round(pPrintPreview->intrinsicPageSize.width * targetScale)));
+    UINT32 renderH = (std::max)(1u, static_cast<UINT32>(std::round(pPrintPreview->intrinsicPageSize.height * targetScale)));
+
+    if (m_printPreviewBitmap &&
+        m_printPreviewDocId == pPrintPreview->docIdentity &&
+        m_printPreviewPageIdx == pPrintPreview->pageIndex &&
+        m_printPreviewHasType3 == pPrintPreview->hasType3Font &&
+        m_printPreviewBmpW == renderW &&
+        m_printPreviewBmpH == renderH) {
+        return;
+    }
+
+    ComPtr<ID2D1Bitmap1> bmp;
+    bool ok = false;
+    if (pPrintPreview->hasType3Font) {
+        ok = RasterizePageViaStream(pPrintPreview->page, renderW, renderH, bmp);
+    } else if (m_pdfRenderer) {
+        D2D1_BITMAP_PROPERTIES1 bp = D2D1::BitmapProperties1(
+            D2D1_BITMAP_OPTIONS_TARGET,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+            m_dpi, m_dpi
+        );
+        if (SUCCEEDED(m_d2dContext->CreateBitmap(D2D1::SizeU(renderW, renderH), nullptr, 0, &bp, &bmp)) && bmp) {
+            m_d2dContext->SetTarget(bmp.Get());
+            m_d2dContext->BeginDraw();
+            m_d2dContext->SetTransform(D2D1::Matrix3x2F::Identity());
+            m_d2dContext->Clear(D2D1::ColorF(D2D1::ColorF::White));
+
+            PDF_RENDER_PARAMS params = {};
+            params.SourceRect = D2D1::RectF(0.0f, 0.0f, 0.0f, 0.0f);
+            params.DestinationWidth = renderW;
+            params.DestinationHeight = renderH;
+            params.BackgroundColor = D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f);
+            params.IgnoreHighContrast = FALSE;
+
+            HRESULT hrR = m_pdfRenderer->RenderPageToDeviceContext(
+                (IUnknown*)winrt::get_abi(pPrintPreview->page),
+                m_d2dContext.Get(),
+                &params
+            );
+            HRESULT hrE = m_d2dContext->EndDraw();
+            if (m_d2dTargetBitmap) {
+                m_d2dContext->SetTarget(m_d2dTargetBitmap.Get());
+            }
+            ok = SUCCEEDED(hrR) && SUCCEEDED(hrE);
+            if (!ok) {
+                bmp.Reset();
+                ok = RasterizePageViaStream(pPrintPreview->page, renderW, renderH, bmp);
+            }
+        }
+    }
+
+    if (ok && bmp) {
+        m_printPreviewBitmap = bmp;
+        m_printPreviewDocId = pPrintPreview->docIdentity;
+        m_printPreviewPageIdx = pPrintPreview->pageIndex;
+        m_printPreviewHasType3 = pPrintPreview->hasType3Font;
+        m_printPreviewBmpW = renderW;
+        m_printPreviewBmpH = renderH;
+    }
+}
+
+void D2DRenderer::DrawPrintPreviewOverlay(const PrintPreviewRenderInfo& previewInfo) {
+    if (!m_d2dContext || !previewInfo.pState || !previewInfo.pState->visible) return;
+    float dipScale = 96.0f / (m_dpi > 0.0f ? m_dpi : 96.0f);
+    float dipWidth = static_cast<float>(m_width) * dipScale;
+    float dipHeight = static_cast<float>(m_height) * dipScale;
+
+    if (previewInfo.pState->colorMode == PrintUtils::PrintColorMode::Grayscale && !m_colorMatrixEffect) {
+        m_d2dContext->CreateEffect(CLSID_D2D1ColorMatrix, &m_colorMatrixEffect);
+    }
+
+    UIViews::PrintPreviewResources res{
+        m_brushHelpBackdrop.Get(),
+        m_brushPageShadow.Get(),
+        m_brushHelpCardBg.Get(),
+        m_brushHelpCardBorder.Get(),
+        m_brushHudText.Get(),
+        m_brushHelpSubText.Get(),
+        m_brushTabAccent.Get(),
+        m_brushPropsBtn.Get(),
+        m_brushPropsBtnHover.Get(),
+        m_brushPropsSecBtn.Get(),
+        m_brushPropsSecBtnHover.Get(),
+        m_brushSearchBtnActive.Get(),
+        m_brushGoToPageBox.Get(),
+        m_brushTabCloseHover.Get(),
+        m_brushPageBg.Get(),
+        m_colorMatrixEffect.Get(),
+        m_textFormatAboutTitle.Get(),
+        m_textFormatTab.Get(),
+        m_textFormatPropsSection.Get(),
+        m_textFormatSearchBtn.Get(),
+        m_textFormatSearchInput.Get(),
+        m_textFormatTabClose.Get(),
+        m_textFormatHelpSub.Get()
+    };
+
+    UIViews::PrintPreviewView::Render(
+        m_d2dContext.Get(),
+        *previewInfo.pState,
+        m_printPreviewBitmap.Get(),
+        previewInfo.intrinsicPageSize,
+        previewInfo.rotationTurns,
+        dipWidth,
+        dipHeight,
+        res,
+        m_printPreviewHitBoxes,
+        m_printPreviewCardRect,
+        m_printPreviewDropdownRect,
+        m_printPreviewAreaRect
+    );
+}
+
+PrintPreviewUiId D2DRenderer::HitTestPrintPreviewOverlay(POINT pt, int& outDropdownIdx) const {
+    return UIViews::PrintPreviewView::HitTest(pt, m_dpi, m_printPreviewHitBoxes, m_printPreviewCardRect, outDropdownIdx);
+}
+
+bool D2DRenderer::IsPointInPrintPreviewArea(POINT pt) const {
+    D2D1_POINT_2F ptDip = DpiUtils::ToDip(pt, m_dpi);
+    return DpiUtils::PointInRect(ptDip.x, ptDip.y, m_printPreviewAreaRect);
+}
+
+bool D2DRenderer::IsPointInPrintPreviewDropdown(POINT pt) const {
+    D2D1_POINT_2F ptDip = DpiUtils::ToDip(pt, m_dpi);
+    return DpiUtils::PointInRect(ptDip.x, ptDip.y, m_printPreviewDropdownRect);
 }

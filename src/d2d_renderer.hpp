@@ -22,6 +22,9 @@
 #include <string>
 #include <mutex>
 
+#include "common_utils.hpp"
+#include "print_preview_controller.hpp"
+
 using Microsoft::WRL::ComPtr;
 
 struct RecentRenderInfo;
@@ -468,9 +471,20 @@ enum AboutHitId {
 struct AboutOverlayRenderInfo {
     bool visible = false;                       ///< Modal visibility flag
     int hoveredId = 0;                          ///< Currently hovered AboutHitId button
-    std::wstring version = L"v2.6.0";           ///< Application version string
+    std::wstring version = L"v2.7.0";           ///< Application version string
     std::wstring gpuAdapterName;                ///< Detected GPU adapter description
     float dpiScale = 1.0f;                      ///< Active monitor DPI scale
+};
+
+/// @brief Render descriptor passing Print Preview state and the target WinRT page to D2DRenderer.
+struct PrintPreviewRenderInfo {
+    const PrintPreviewState* pState = nullptr;        ///< Active Print Preview state snapshot
+    winrt::Windows::Data::Pdf::PdfPage page{ nullptr }; ///< WinRT page to render in preview pane
+    uintptr_t docIdentity = 0;                        ///< Unique pointer/ABI identity of owning PdfDocument
+    uint32_t pageIndex = 0;                           ///< 0-based page index being previewed
+    D2D1_SIZE_F intrinsicPageSize = { 0.0f, 0.0f };   ///< Unrotated page dimensions in points / DIPs
+    uint8_t rotationTurns = 0;                        ///< Active viewer clockwise quarter-turn rotation (0..3)
+    bool hasType3Font = false;                        ///< Whether previewed page uses Type 3 fonts
 };
 
 /**
@@ -520,6 +534,7 @@ public:
      * @param pLinkHover Optional hyperlink hover tooltip/preview descriptor.
      * @param pOptionsOverlay Optional options and preferences overlay descriptor.
      * @param pAboutOverlay Optional About LightPDF modal overlay descriptor.
+     * @param pPrintPreview Optional interactive Print Preview modal overlay descriptor.
      */
     void RenderBlank(
         const std::wstring& message,
@@ -538,7 +553,8 @@ public:
         const PasswordOverlayRenderInfo* pPasswordOverlay = nullptr,
         const LinkHoverRenderInfo* pLinkHover = nullptr,
         const OptionsOverlayRenderInfo* pOptionsOverlay = nullptr,
-        const AboutOverlayRenderInfo* pAboutOverlay = nullptr
+        const AboutOverlayRenderInfo* pAboutOverlay = nullptr,
+        const PrintPreviewRenderInfo* pPrintPreview = nullptr
     );
 
     /**
@@ -572,6 +588,7 @@ public:
      * @param pOptionsOverlay Optional options and preferences overlay descriptor.
      * @param pAboutOverlay Optional About LightPDF modal overlay descriptor.
      * @param rotationTurns Clockwise quarter-turn viewer rotation (0..3).
+     * @param pPrintPreview Optional interactive Print Preview modal overlay descriptor.
      */
     void RenderPage(
         winrt::Windows::Data::Pdf::PdfPage page,
@@ -602,7 +619,8 @@ public:
         const LinkHoverRenderInfo* pLinkHover = nullptr,
         const OptionsOverlayRenderInfo* pOptionsOverlay = nullptr,
         const AboutOverlayRenderInfo* pAboutOverlay = nullptr,
-        uint8_t rotationTurns = 0
+        uint8_t rotationTurns = 0,
+        const PrintPreviewRenderInfo* pPrintPreview = nullptr
     );
 
     /**
@@ -632,6 +650,7 @@ public:
      * @param pLinkHover Optional hyperlink hover tooltip/preview descriptor.
      * @param pOptionsOverlay Optional options and preferences overlay descriptor.
      * @param pAboutOverlay Optional About LightPDF modal overlay descriptor.
+     * @param pPrintPreview Optional interactive Print Preview modal overlay descriptor.
      */
     void RenderContinuous(
         const std::vector<ContinuousPageInfo>& visiblePages,
@@ -658,7 +677,8 @@ public:
         const PasswordOverlayRenderInfo* pPasswordOverlay = nullptr,
         const LinkHoverRenderInfo* pLinkHover = nullptr,
         const OptionsOverlayRenderInfo* pOptionsOverlay = nullptr,
-        const AboutOverlayRenderInfo* pAboutOverlay = nullptr
+        const AboutOverlayRenderInfo* pAboutOverlay = nullptr,
+        const PrintPreviewRenderInfo* pPrintPreview = nullptr
     );
 
     /// @brief Sets the active page color filter theme (Original, Night, Sepia).
@@ -719,6 +739,10 @@ public:
      * @param pageSize Dimensions of page.
      * @param hasType3Font Whether page uses Type 3 fonts.
      * @param rotationTurns Clockwise quarter-turn viewer rotation (0..3).
+     * @param allowAutoRotateFallback Whether to rotate 90 degrees clockwise if paper and page orientations mismatch.
+     * @param scaleMode Scaling mode (FitToPage or ActualSize).
+     * @param marginMode Extra print margin mode (None, Narrow, or Normal).
+     * @param colorMode Color output mode (Color or Grayscale).
      * @return true on success.
      */
     bool PrintPageToHdc(
@@ -726,8 +750,50 @@ public:
         HDC hdc,
         D2D1_SIZE_F pageSize,
         bool hasType3Font = false,
-        uint8_t rotationTurns = 0
+        uint8_t rotationTurns = 0,
+        bool allowAutoRotateFallback = false,
+        PrintUtils::PrintScaleMode scaleMode = PrintUtils::PrintScaleMode::FitToPage,
+        PrintUtils::PrintMarginMode marginMode = PrintUtils::PrintMarginMode::None,
+        PrintUtils::PrintColorMode colorMode = PrintUtils::PrintColorMode::Color
     );
+
+    /**
+     * @brief Releases the cached Print Preview page bitmap.
+     */
+    void InvalidatePrintPreviewCache() {
+        std::lock_guard<std::mutex> lock(m_renderMutex);
+        m_printPreviewBitmap = nullptr;
+        m_printPreviewDocId = 0;
+        m_printPreviewPageIdx = UINT32_MAX;
+        m_printPreviewBmpW = 0;
+        m_printPreviewBmpH = 0;
+        m_printPreviewHitBoxes.clear();
+        m_printPreviewCardRect = {};
+        m_printPreviewDropdownRect = {};
+        m_printPreviewAreaRect = {};
+    }
+
+    /**
+     * @brief Hit-tests client coordinates against the rendered Print Preview modal controls.
+     * @param pt Mouse point in client physical pixels.
+     * @param outDropdownIdx Receives clicked/hovered dropdown item index (or -1).
+     * @return Matching PrintPreviewUiId control identifier.
+     */
+    PrintPreviewUiId HitTestPrintPreviewOverlay(POINT pt, int& outDropdownIdx) const;
+
+    /**
+     * @brief Returns whether a client pixel point lies inside the active Print Preview left preview pane.
+     * @param pt Mouse point in client physical pixels.
+     * @return true if point is inside the preview sheet area.
+     */
+    bool IsPointInPrintPreviewArea(POINT pt) const;
+
+    /**
+     * @brief Returns whether a client pixel point lies inside the active Print Preview dropdown popup.
+     * @param pt Mouse point in client physical pixels.
+     * @return true if point is inside the expanded dropdown list.
+     */
+    bool IsPointInPrintPreviewDropdown(POINT pt) const;
 
     /// @brief Returns current monitor DPI.
     float GetDpi() const { return m_dpi; }
@@ -781,11 +847,14 @@ private:
         const PasswordOverlayRenderInfo* pPasswordOverlay = nullptr,
         const LinkHoverRenderInfo* pLinkHover = nullptr,
         const OptionsOverlayRenderInfo* pOptionsOverlay = nullptr,
-        const AboutOverlayRenderInfo* pAboutOverlay = nullptr
+        const AboutOverlayRenderInfo* pAboutOverlay = nullptr,
+        const PrintPreviewRenderInfo* pPrintPreview = nullptr
     );
 
     /// @brief Draws the floating bottom-left URL preview pill when hovering over an interactive hyperlink.
     void DrawLinkPreviewPill(const LinkHoverRenderInfo& linkHover);
+    void EnsurePrintPreviewBitmapLocked(const PrintPreviewRenderInfo* pPrintPreview);
+    void DrawPrintPreviewOverlay(const PrintPreviewRenderInfo& previewInfo);
 
     HWND m_hwnd = nullptr;
     UINT m_width = 0;
@@ -953,6 +1022,18 @@ private:
     // Page Theme Effect (Night Mode / Sepia Filter)
     ComPtr<ID2D1Effect> m_colorMatrixEffect;
     PageTheme m_pageTheme = static_cast<PageTheme>(0);
+
+    // Cached Print Preview bitmap and hit-test geometry
+    ComPtr<ID2D1Bitmap1> m_printPreviewBitmap;
+    uintptr_t m_printPreviewDocId = 0;
+    uint32_t m_printPreviewPageIdx = UINT32_MAX;
+    UINT32 m_printPreviewBmpW = 0;
+    UINT32 m_printPreviewBmpH = 0;
+    bool m_printPreviewHasType3 = false;
+    std::vector<PrintPreviewHitBox> m_printPreviewHitBoxes;
+    D2D1_RECT_F m_printPreviewCardRect = {};
+    D2D1_RECT_F m_printPreviewDropdownRect = {};
+    D2D1_RECT_F m_printPreviewAreaRect = {};
 
     // Mutex for thread-safe rendering between UI and background print worker
     std::mutex m_renderMutex;

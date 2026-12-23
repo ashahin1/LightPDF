@@ -114,6 +114,12 @@ public:
     /// @brief Returns the underlying WinRT PdfDocument handle.
     winrt::Windows::Data::Pdf::PdfDocument GetDoc() const { return m_doc; }
 
+    /**
+     * @brief Returns the shared page-size and WinRT GetPage synchronization container.
+     * @return Shared pointer to PageSizesData (may be null if no document is loaded).
+     */
+    std::shared_ptr<PageSizesData> GetSizesData() const { return m_sizesData; }
+
 private:
     winrt::Windows::Data::Pdf::PdfDocument m_doc{ nullptr };
     std::wstring m_filePath;

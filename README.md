@@ -4,18 +4,18 @@
 
 <p>
   <b>An ultra-fast, minimalist, hardware-accelerated PDF viewer for Windows.</b><br>
-  <sub>1,034 KB · 159 ms cold launch · 8.7 MB RAM · Zero runtime DLLs · C++20 · Direct2D/Direct3D 11</sub>
+  <sub>1,106 KB · 159 ms cold launch · 8.7 MB RAM · Zero runtime DLLs · C++20 · Direct2D/Direct3D 11</sub>
 </p>
 
 <p>
   <a href="https://isocpp.org/"><img src="https://img.shields.io/badge/C%2B%2B-20-blue.svg?style=flat-square" alt="C++20"></a>
   <a href="https://www.microsoft.com/windows"><img src="https://img.shields.io/badge/platform-Windows_10%2F11-0078D6?style=flat-square" alt="Windows"></a>
-  <a href="https://github.com/ashahin1/LightPDF/releases"><img src="https://img.shields.io/badge/release-v2.6.0-blue?style=flat-square" alt="Release"></a>
+  <a href="https://github.com/ashahin1/LightPDF/releases"><img src="https://img.shields.io/badge/release-v2.7.0-blue?style=flat-square" alt="Release"></a>
   <a href="https://github.com/ashahin1/LightPDF/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/ashahin1/LightPDF/build.yml?branch=main&label=CI&style=flat-square" alt="CI"></a>
-  <img src="https://img.shields.io/badge/binary-1034_KB-brightgreen?style=flat-square" alt="Size">
+  <img src="https://img.shields.io/badge/binary-1106_KB-brightgreen?style=flat-square" alt="Size">
   <img src="https://img.shields.io/badge/startup-159_ms-2196F3?style=flat-square" alt="Startup">
   <img src="https://img.shields.io/badge/RAM-8.7_MB-7B1FA2?style=flat-square" alt="RAM">
-  <img src="https://img.shields.io/badge/tests-36%20passed%20%7C%20650%20assertions-success?style=flat-square" alt="Tests">
+  <img src="https://img.shields.io/badge/tests-39%20passed%20%7C%20772%20assertions-success?style=flat-square" alt="Tests">
   <img src="https://img.shields.io/badge/DLLs-zero-4CAF50?style=flat-square" alt="Dependencies">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-9E9E9E?style=flat-square" alt="License"></a>
 </p>
@@ -122,7 +122,7 @@ Measured on Windows 11 x64 with cold execution and hardware performance counters
 
 | Metric | LightPDF | SumatraPDF | Adobe Acrobat | Microsoft Edge | Electron Viewers |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| **Binary Size** | **1,034 KB** | ~14 MB | ~250 MB | ~180 MB | ~120 MB |
+| **Binary Size** | **1,106 KB** | ~14 MB | ~250 MB | ~180 MB | ~120 MB |
 | **External DLLs** | **0** | 0 | 80+ | 50+ | 60+ |
 | **Cold Startup** | **159 ms** | ~180 ms | ~1,800 ms | ~950 ms | ~1,400 ms |
 | **Tab Forwarding** | **54 ms** | ~120 ms | ~1,200 ms | ~400 ms | ~850 ms |
@@ -136,7 +136,7 @@ Measured on Windows 11 x64 with cold execution and hardware performance counters
 
 ### ⚡ Ultra-Fast Hardware-Accelerated Engine
 - **Instant Launch**: Cold starts in **159 ms** &mdash; faster than any mainstream PDF reader.
-- **Sub-Megabyte Footprint**: Single **1,034 KB** standalone executable with zero external DLL dependencies and **8.7 MB** initial RAM.
+- **Compact Standalone Footprint**: Single **1,106 KB** standalone executable with zero external DLL dependencies and **8.7 MB** initial RAM (< 1.2 MB target / 1.5 MB ceiling).
 - **GPU Hardware Rendering**: Direct3D 11.1 + Direct2D 1.1 zero-copy pipeline via `IPdfRendererNative` + DXGI Flip Discard model.
 - **Chromeless Design**: No toolbars, ribbons, side panels, or telemetry &mdash; pure focus on your document.
 - **HiDPI Native**: Full PerMonitorV2 DPI awareness &mdash; razor-sharp on 4K, 8K, and mixed-scaling multi-monitor environments.
@@ -179,7 +179,7 @@ Measured on Windows 11 x64 with cold execution and hardware performance counters
 - **Searchable PDF Sandwich Export**: Press `Ctrl+S` / `Ctrl+Shift+S` to bake an invisible OCR text layer (`3 Tr` PDF sandwich) into scanned files via `Windows.Media.Ocr`. Supports atomic in-place overwrite or Save As with zero image recompression.
 - **Bilingual Search Engine**: Real-time search (`Ctrl+F`) with diacritics stripping, Alef/Taa Marbuta normalization, Eastern & Western Arabic numeral unification, and bidirectional matching.
 - **Presentation Laser Pointer**: Press `L` to activate an optical glowing laser pointer; cycle colors (`C`) through Red, Green, Cyan, and Gold.
-- **Intelligent 300 DPI Printing**: Native `PrintDlgExW` with automatic page orientation detection (Landscape vs. Portrait matching page dimensions), safe spool copy count resolution (preventing printer driver N x N multiplier bugs), and collated/uncollated page spool scheduling.
+- **Interactive Direct2D Print Preview & Intelligent 300 DPI Printing**: Press `Ctrl+P` to open a split-pane, hardware-accelerated Print Preview modal featuring live page preview with instant range filtering (`All`, `Current`, `Custom` including `1-3, 5`, `odd`/`even`, open ranges), printer & paper size dropdowns (`A4`, `Letter`, `Legal`, `A3`, `A5`), native `Preferences...` (`DocumentPropertiesW`), **Auto (Per-Page)** mixed-orientation detection with hybrid `ResetDCW` + 90° fallback, `Fit` / `Actual (100%)` scaling, `None` / `Narrow` / `Normal` margins, `Color` / `Grayscale` preview & BT.709 output, safe copy resolution (preventing driver N x N multiplication), collation scheduling, cross-tab session isolation, `Esc` spool cancellation, and a `System Dialog...` (`PrintDlgExW`) fallback.
 
 ### ⚙️ Options & Preferences Dialog and Page Color Themes
 - **Tabbed Direct2D Options Modal (`Ctrl+,`)**: Centered, keyboard-accessible options dialog with categories for **View & Reading**, **Selection & Speech**, and **System & Privacy**.
@@ -446,11 +446,11 @@ tests\run_tests.bat
 
 ```
 ===============================================================================
-[LightPDF Test Runner] Executing 36 test cases...
+[LightPDF Test Runner] Executing 39 test cases...
 ===============================================================================
-  Test Cases: 36 passed | 0 failed | 36 total
-  Assertions: 650 passed | 0 failed | 650 total
-  Elapsed:    ~3.5 s
+  Test Cases: 39 passed | 0 failed | 39 total
+  Assertions: 772 passed | 0 failed | 772 total
+  Elapsed:    ~9.4 s
 ===============================================================================
 >>> ALL TESTS PASSED SUCCESSFULLY! <<<
 ```
@@ -458,7 +458,7 @@ tests\run_tests.bat
 The test suite exercises all critical components:
 - **PDF Core Parser & Streams**: Incremental xref `/Prev` traversal, stream decompression (Flate / ASCII85), and font dictionary extraction.
 - **Security & Hardening Defenses**: MiniZlib 64 MB decompression limit & BitStream EOF overrun protection (SEC-01), Form XObject cycle breaker & per-page operator limits (SEC-11), safe external URI & mailto parameter sanitization (SEC-15), dictionary CWD isolation & record offset bounds validation (SEC-06, SEC-05), graphics state `q` stack clamping (SEC-07), and non-stream string decryption (SEC-12).
-- **Print Engine & Safe Copies**: Page aspect ratio automatic orientation detection (Landscape vs Portrait), DEVMODE/dialog copy resolution preventing driver N x N multiplier bugs, and collated/uncollated page spool scheduling.
+- **Direct2D Print Preview, Mixed-Orientation & Safe Copies**: Custom page-range expression parsing (`1-3, 5`, `odd`/`even`, open ranges, error validation), live preview controller reactivity, `PrintSessionTracker` cross-tab isolation and cancel recovery, `PD_RETURNDEFAULT | PD_NOPAGENUMS` query construction, `Teaching Schedule - 472.pdf` landscape detection, hybrid per-page `ResetDCW` + 90° auto-rotate fallback, DEVMODE/dialog copy resolution preventing driver N x N multiplier bugs, and collated/uncollated page spool scheduling.
 - **Live Page Rotation & Rendering Stability**: `RotationUtils` coordinate transforms (`0°`, `90°`, `180°`, `270°`), rotated hit-testing, score-based bilingual OCR orientation selection, and multi-threaded Direct2D rendering stability.
 - **Direct2D About Dialog & Diagnostics**: Hardware adapter discovery, display scaling, architecture specifications, and one-click diagnostics export.
 - **Path & Tab Deduplication**: 8.3 short filename canonicalization via `GetLongPathNameW` and duplicate tab prevention across external launches and pending password prompt sessions.
@@ -526,7 +526,7 @@ Open `docs\html\index.html` in any web browser to view the interactive API refer
 ```
 LightPDF/
 ├── bin/
-│   ├── LightPDF.exe              # ~1,034 KB standalone binary (zero external DLLs, < 1 MB target / 1.5 MB ceiling)
+│   ├── LightPDF.exe              # ~1,106 KB standalone binary (zero external DLLs, < 1.2 MB target / 1.5 MB ceiling)
 │   ├── obj/                      # Intermediate build artifacts (ignored by git)
 │   └── dict/                     # Offline technical dictionary database
 │       └── en-ar.dat
@@ -544,7 +544,7 @@ LightPDF/
 │   ├── tab_controller.hpp/.cpp   # Document tabs, multi-tab layout, continuous scroll metrics, jump history
 │   ├── search_controller.hpp/.cpp# Interactive find in page, match navigation & debounce
 │   ├── selection_controller.hpp/.cpp# Text selection, link hit-testing, dictionary card lifecycle
-│   ├── ui_views.hpp/.cpp         # Modular D2D views: TabStrip, ScrollBar, Search, Overlays, Password, Recent, Options, About
+│   ├── ui_views.hpp/.cpp         # Modular D2D views: TabStrip, ScrollBar, Search, Overlays, Password, Recent, Options, About, PrintPreview
 │   ├── d2d_renderer.hpp/.cpp     # Direct2D 1.1 / D3D11 zero-copy hardware render pipeline, URL preview pill
 │   ├── pdf_document.hpp/.cpp     # WinRT Windows.Data.Pdf document wrapper, password decryption & prefetch
 │   ├── pdf_parser.hpp/.cpp       # High-speed PDF parser, CMap decoder, xref /Prev traversal, /Annots link extraction
@@ -556,6 +556,7 @@ LightPDF/
 │   ├── read_aloud_controller.hpp/.cpp # Bilingual chunking, script routing, word-to-glyph bounding mapping
 │   ├── recent_files_controller.hpp/.cpp # MRU history persistence, closed tab stack, quick switcher layout & hit-testing
 │   ├── settings_controller.hpp/.cpp # Persistent settings model, registry serialization, options layout & hit-testing
+│   ├── print_preview_controller.hpp/.cpp # Interactive Direct2D Print Preview state, range validation & printer enumeration
 │   ├── common_utils.hpp          # Centralized header-only utilities (DpiUtils, PathUtils, StringUtils, ClipboardUtils, PrintUtils, RotationUtils)
 │   ├── supported_formats.hpp     # Single source of truth for supported document extensions & dialog filters
 │   └── dictionary_engine.hpp/.cpp# Offline translation & technical dictionary engine

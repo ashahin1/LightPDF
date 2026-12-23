@@ -35,6 +35,7 @@
 #include "recent_files_controller.hpp"
 #include "context_menu_controller.hpp"
 #include "settings_controller.hpp"
+#include "print_preview_controller.hpp"
 #include "common_utils.hpp"
 
 // ============================================================================
@@ -1927,6 +1928,72 @@ TEST_CASE("Print: Automatic Orientation Detection, Copy Resolution, and Collatio
         CHECK(elevenCopies[20] == 0);
         CHECK(elevenCopies[21] == 1);
     }
+
+    SUBCASE("Default Printer Query Descriptor Includes PD_NOPAGENUMS") {
+        PRINTDLGEXW pdInit = PrintUtils::MakeDefaultPrinterQuery(nullptr);
+        CHECK(pdInit.lStructSize == sizeof(PRINTDLGEXW));
+        CHECK((pdInit.Flags & (PD_RETURNDEFAULT | PD_NOPAGENUMS)) == (PD_RETURNDEFAULT | PD_NOPAGENUMS));
+        CHECK(pdInit.nStartPage == START_PAGE_GENERAL);
+        CHECK(pdInit.hDevMode == nullptr);
+        CHECK(pdInit.hDevNames == nullptr);
+    }
+
+    SUBCASE("Landscape Document Detection on Teaching Schedule - 472.pdf") {
+        std::wstring path = L"tests\\PDF\\Teaching Schedule - 472.pdf";
+        if (!std::filesystem::exists(path)) {
+            path = L"..\\tests\\PDF\\Teaching Schedule - 472.pdf";
+        }
+        if (std::filesystem::exists(path)) {
+            PdfDocumentWrapper doc;
+            REQUIRE(doc.Open(path));
+            D2D1_SIZE_F page0Size = doc.GetPageSize(0);
+            CHECK(page0Size.width > page0Size.height);
+            CHECK(PrintUtils::DetectOrientation(page0Size) == DMORIENT_LANDSCAPE);
+        }
+    }
+
+    SUBCASE("Mixed-Orientation Per-Page Auto-Orient Override Detection") {
+        // Same printer + untouched orientation -> auto per-page stays enabled
+        CHECK(PrintUtils::ShouldAutoOrientPerPage(true, true, DMORIENT_LANDSCAPE, DMORIENT_LANDSCAPE, DM_ORIENTATION));
+        CHECK(PrintUtils::ShouldAutoOrientPerPage(true, true, DMORIENT_PORTRAIT, DMORIENT_PORTRAIT, DM_ORIENTATION));
+        CHECK(PrintUtils::ShouldAutoOrientPerPage(true, true, DMORIENT_LANDSCAPE, DMORIENT_PORTRAIT, 0));
+
+        // Same printer + user manually changed orientation -> respect override
+        CHECK_FALSE(PrintUtils::ShouldAutoOrientPerPage(true, true, DMORIENT_LANDSCAPE, DMORIENT_PORTRAIT, DM_ORIENTATION));
+        CHECK_FALSE(PrintUtils::ShouldAutoOrientPerPage(true, true, DMORIENT_PORTRAIT, DMORIENT_LANDSCAPE, DM_ORIENTATION));
+
+        // Different printer chosen in dialog -> auto per-page enabled
+        CHECK(PrintUtils::ShouldAutoOrientPerPage(true, false, DMORIENT_LANDSCAPE, DMORIENT_PORTRAIT, DM_ORIENTATION));
+
+        // Initial orientation could not be applied -> auto per-page enabled
+        CHECK(PrintUtils::ShouldAutoOrientPerPage(false, true, DMORIENT_LANDSCAPE, DMORIENT_PORTRAIT, DM_ORIENTATION));
+    }
+
+    SUBCASE("Hybrid Auto-Rotate Fallback When Paper and Page Orientations Conflict") {
+        D2D1_SIZE_F portrait = D2D1::SizeF(595.0f, 842.0f);
+        D2D1_SIZE_F landscape = D2D1::SizeF(842.0f, 595.0f);
+        D2D1_SIZE_F square = D2D1::SizeF(600.0f, 600.0f);
+
+        // Matching orientations remain unchanged
+        CHECK(PrintUtils::ResolveEffectivePrintRotation(portrait, 0, 2480, 3508, true) == 0);
+        CHECK(PrintUtils::ResolveEffectivePrintRotation(landscape, 0, 3508, 2480, true) == 0);
+
+        // Mismatched orientations auto-rotate +90 deg CW when fallback is allowed
+        CHECK(PrintUtils::ResolveEffectivePrintRotation(landscape, 0, 2480, 3508, true) == 1);
+        CHECK(PrintUtils::ResolveEffectivePrintRotation(portrait, 0, 3508, 2480, true) == 1);
+
+        // Manual override (allowAutoRotate == false) never auto-rotates
+        CHECK(PrintUtils::ResolveEffectivePrintRotation(landscape, 0, 2480, 3508, false) == 0);
+        CHECK(PrintUtils::ResolveEffectivePrintRotation(portrait, 0, 3508, 2480, false) == 0);
+
+        // Combined with existing user rotation (portrait rotated 90 CW becomes landscape)
+        CHECK(PrintUtils::ResolveEffectivePrintRotation(portrait, 1, 2480, 3508, true) == 2);
+        CHECK(PrintUtils::ResolveEffectivePrintRotation(portrait, 1, 3508, 2480, true) == 1);
+
+        // Square page or square paper remains unchanged
+        CHECK(PrintUtils::ResolveEffectivePrintRotation(square, 0, 2480, 3508, true) == 0);
+        CHECK(PrintUtils::ResolveEffectivePrintRotation(landscape, 0, 3000, 3000, true) == 0);
+    }
 }
 
 // ============================================================================
@@ -2073,4 +2140,223 @@ TEST_CASE("UI: Canvas Context Menu Rotation Items and Help Overlay Layout [menu]
     D2D1_RECT_F tab2 = HelpOverlayLayout::GetCategoryTabRect(card, 2);
     D2D1_RECT_F tab3 = HelpOverlayLayout::GetCategoryTabRect(card, 3);
     CHECK(tab2.right < tab3.left);
+}
+
+TEST_CASE("Print: Session Tracker Lifecycle, Cancel Recovery, and Cross-Tab Isolation") {
+    PrintUtils::PrintSessionTracker tracker;
+    CHECK(tracker.GetPhase() == PrintUtils::PrintSessionPhase::Idle);
+    CHECK_FALSE(tracker.IsDialogOpen());
+    CHECK_FALSE(tracker.IsActive());
+    CHECK(tracker.GetActiveDocName().empty());
+
+    SUBCASE("Tab A Cancel -> Tab B Confirm -> Spool Finish") {
+        uint64_t sessionA = 0;
+        REQUIRE(tracker.TryBeginDialog(L"tabA.pdf", sessionA));
+        CHECK(sessionA > 0);
+        CHECK(tracker.GetPhase() == PrintUtils::PrintSessionPhase::DialogOpen);
+        CHECK(tracker.IsDialogOpen());
+        CHECK(tracker.IsActive());
+        CHECK(tracker.GetActiveDocName() == L"tabA.pdf");
+
+        // Re-entrancy rejected while Tab A dialog is open
+        uint64_t rejected = 0;
+        CHECK_FALSE(tracker.TryBeginDialog(L"tabB.pdf", rejected));
+
+        // Cancel Tab A
+        CHECK_FALSE(tracker.OnDialogCanceled(sessionA + 99)); // Wrong session ID rejected
+        CHECK(tracker.OnDialogCanceled(sessionA));
+        CHECK(tracker.GetPhase() == PrintUtils::PrintSessionPhase::Idle);
+        CHECK_FALSE(tracker.IsActive());
+        CHECK(tracker.GetActiveDocName().empty());
+
+        // Now Tab B starts cleanly with a new session ID and document name
+        uint64_t sessionB = 0;
+        REQUIRE(tracker.TryBeginDialog(L"tabB.pdf", sessionB));
+        CHECK(sessionB > sessionA);
+        CHECK(tracker.GetActiveDocName() == L"tabB.pdf");
+
+        // Stale Tab A session ID cannot confirm or cancel Tab B
+        CHECK_FALSE(tracker.OnDialogCanceled(sessionA));
+        CHECK_FALSE(tracker.OnDialogConfirmed(sessionA));
+        CHECK(tracker.GetPhase() == PrintUtils::PrintSessionPhase::DialogOpen);
+
+        // Confirm Tab B -> Spooling
+        CHECK(tracker.OnDialogConfirmed(sessionB));
+        CHECK(tracker.GetPhase() == PrintUtils::PrintSessionPhase::Spooling);
+        CHECK_FALSE(tracker.IsDialogOpen());
+        CHECK(tracker.IsActive());
+        CHECK(tracker.GetActiveDocName() == L"tabB.pdf");
+
+        // Re-entrancy rejected while spooling
+        CHECK_FALSE(tracker.TryBeginDialog(L"tabC.pdf", rejected));
+
+        // Stale Tab A finish rejected; Tab B finish returns to Idle
+        CHECK_FALSE(tracker.OnSpoolFinished(sessionA));
+        CHECK(tracker.OnSpoolFinished(sessionB));
+        CHECK(tracker.GetPhase() == PrintUtils::PrintSessionPhase::Idle);
+        CHECK_FALSE(tracker.IsActive());
+        CHECK(tracker.GetActiveDocName().empty());
+    }
+}
+
+TEST_CASE("Links: Internal /Dest Link Extraction on EE302 Course Specs_481.pdf") {
+    std::wstring path = L"tests\\PDF\\EE302 Course Specs_481.pdf";
+    if (!std::filesystem::exists(path)) {
+        path = L"..\\tests\\PDF\\EE302 Course Specs_481.pdf";
+    }
+    if (!std::filesystem::exists(path)) {
+        return;
+    }
+
+    PdfParser parser;
+    REQUIRE(parser.Load(path));
+
+    size_t internalLinkCount = 0;
+    for (uint32_t p = 0; p < 20; ++p) {
+        PdfPageText pageText;
+        if (!parser.ExtractPageText(p, pageText)) break;
+        for (const auto& link : pageText.links) {
+            if (link.type == PdfLinkType::InternalPage) {
+                ++internalLinkCount;
+            }
+        }
+    }
+    CHECK(internalLinkCount > 0);
+}
+
+TEST_CASE("Print Preview: Page Range Parser, Controller Reactivity, and Spool Transitions") {
+    SUBCASE("ParsePageRange Covers Singles, Ranges, Open Ranges, Odd/Even, Duplicates, and Errors") {
+        std::vector<uint32_t> pages;
+        std::wstring err;
+
+        // Single pages & ascending/descending ranges with whitespace and duplicates
+        REQUIRE(PrintUtils::ParsePageRange(L" 1, 3 - 5 ; 4-2, 1 ", 10, pages, &err));
+        CHECK(err.empty());
+        std::vector<uint32_t> expected1 = { 0, 2, 3, 4, 1 };
+        CHECK(pages == expected1);
+
+        // Open-ended ranges
+        REQUIRE(PrintUtils::ParsePageRange(L"-3", 10, pages, &err));
+        std::vector<uint32_t> expected2 = { 0, 1, 2 };
+        CHECK(pages == expected2);
+
+        REQUIRE(PrintUtils::ParsePageRange(L"8-", 10, pages, &err));
+        std::vector<uint32_t> expected3 = { 7, 8, 9 };
+        CHECK(pages == expected3);
+
+        // Keywords: odd / even / all (case-insensitive)
+        REQUIRE(PrintUtils::ParsePageRange(L"ODD", 6, pages, &err));
+        std::vector<uint32_t> expectedOdd = { 0, 2, 4 };
+        CHECK(pages == expectedOdd);
+
+        REQUIRE(PrintUtils::ParsePageRange(L"Even", 6, pages, &err));
+        std::vector<uint32_t> expectedEven = { 1, 3, 5 };
+        CHECK(pages == expectedEven);
+
+        REQUIRE(PrintUtils::ParsePageRange(L"all", 3, pages, &err));
+        std::vector<uint32_t> expectedAll = { 0, 1, 2 };
+        CHECK(pages == expectedAll);
+
+        // Error cases
+        CHECK_FALSE(PrintUtils::ParsePageRange(L"", 10, pages, &err));
+        CHECK(!err.empty());
+
+        CHECK_FALSE(PrintUtils::ParsePageRange(L"99", 10, pages, &err));
+        CHECK(err.find(L"99") != std::wstring::npos);
+
+        CHECK_FALSE(PrintUtils::ParsePageRange(L"0", 10, pages, &err));
+        CHECK_FALSE(PrintUtils::ParsePageRange(L"1-2-3", 10, pages, &err));
+        CHECK_FALSE(PrintUtils::ParsePageRange(L"abc", 10, pages, &err));
+        CHECK_FALSE(PrintUtils::ParsePageRange(L"-", 10, pages, &err));
+        CHECK_FALSE(PrintUtils::ParsePageRange(L"1", 0, pages, &err));
+    }
+
+    SUBCASE("Controller Live Range Filtering, Orientation, Copies, and Tab Isolation") {
+        PrintPreviewController ctrl;
+        std::vector<std::wstring> printers = { L"Printer One", L"Printer Two" };
+        ctrl.Open(L"tabA.pdf", 6, 2, printers, 0);
+
+        CHECK(ctrl.IsOpen());
+        CHECK(ctrl.GetState().docName == L"tabA.pdf");
+        CHECK(ctrl.GetState().resolvedPages.size() == 6);
+        CHECK(ctrl.GetCurrentPreviewDocPage() == 2); // starts on active page
+        CHECK(ctrl.CanExecutePrint());
+
+        // Switching to Current narrows preview to page 3 (index 2)
+        ctrl.SetRangeMode(PrintUtils::PrintPageRangeMode::Current);
+        REQUIRE(ctrl.GetState().resolvedPages.size() == 1);
+        CHECK(ctrl.GetCurrentPreviewDocPage() == 2);
+
+        // Live custom range typing filters preview immediately
+        ctrl.SetRangeText(L"2-3, 5");
+        std::vector<uint32_t> expCustom = { 1, 2, 4 };
+        CHECK(ctrl.GetState().resolvedPages == expCustom);
+        CHECK(ctrl.GetCurrentPreviewDocPage() == 1);
+        CHECK(ctrl.CanExecutePrint());
+
+        // Invalid custom range disables Print button cleanly
+        ctrl.SetRangeText(L"99");
+        CHECK_FALSE(ctrl.CanExecutePrint());
+        CHECK(!ctrl.GetState().rangeError.empty());
+
+        // Backspace/retype restores valid state
+        ctrl.SetRangeText(L"1-2");
+        CHECK(ctrl.CanExecutePrint());
+
+        // Auto orientation flips dynamically across mixed sizes; explicit overrides win
+        D2D1_SIZE_F portrait = D2D1::SizeF(595.0f, 842.0f);
+        D2D1_SIZE_F landscape = D2D1::SizeF(842.0f, 595.0f);
+        CHECK(ctrl.GetEffectiveOrientationForSize(portrait) == DMORIENT_PORTRAIT);
+        CHECK(ctrl.GetEffectiveOrientationForSize(landscape) == DMORIENT_LANDSCAPE);
+        ctrl.SetOrientation(PrintUtils::PrintOrientationMode::Landscape);
+        CHECK(ctrl.GetEffectiveOrientationForSize(portrait) == DMORIENT_LANDSCAPE);
+        ctrl.SetOrientation(PrintUtils::PrintOrientationMode::Portrait);
+        CHECK(ctrl.GetEffectiveOrientationForSize(landscape) == DMORIENT_PORTRAIT);
+        ctrl.SetOrientation(PrintUtils::PrintOrientationMode::Auto);
+
+        // Copies clamping and collation schedule
+        ctrl.AdjustCopies(2);
+        CHECK(ctrl.GetState().copies == 3);
+        std::vector<uint32_t> expCollated = { 0, 1, 0, 1, 0, 1 };
+        CHECK(ctrl.BuildFinalSchedule() == expCollated);
+        ctrl.ToggleCollate();
+        std::vector<uint32_t> expUncollated = { 0, 0, 0, 1, 1, 1 };
+        CHECK(ctrl.BuildFinalSchedule() == expUncollated);
+        ctrl.AdjustCopies(-100);
+        CHECK(ctrl.GetState().copies == 1);
+        ctrl.AdjustCopies(5000);
+        CHECK(ctrl.GetState().copies == 999);
+
+        // Switching printer clears custom DEVMODE
+        std::vector<BYTE> fakeDm(sizeof(DEVMODEW), 0);
+        reinterpret_cast<DEVMODEW*>(fakeDm.data())->dmFields = DM_ORIENTATION;
+        reinterpret_cast<DEVMODEW*>(fakeDm.data())->dmOrientation = DMORIENT_LANDSCAPE;
+        ctrl.ApplyCustomDevMode(fakeDm);
+        CHECK(!ctrl.GetState().customDevMode.empty());
+        ctrl.SelectPrinter(1);
+        CHECK(ctrl.GetState().customDevMode.empty());
+        CHECK(ctrl.GetSelectedPrinterName() == L"Printer Two");
+
+        // Close and reopen on Tab B retains zero Tab A state
+        ctrl.Close();
+        CHECK_FALSE(ctrl.IsOpen());
+        ctrl.Open(L"tabB.pdf", 2, 0, printers, 0);
+        CHECK(ctrl.GetState().docName == L"tabB.pdf");
+        CHECK(ctrl.GetState().copies == 1);
+        CHECK(ctrl.GetState().collate);
+        CHECK(ctrl.GetState().rangeMode == PrintUtils::PrintPageRangeMode::All);
+        CHECK(ctrl.GetState().resolvedPages.size() == 2);
+    }
+
+    SUBCASE("PrintSessionTracker Direct TryBeginSpooling Transition") {
+        PrintUtils::PrintSessionTracker tracker;
+        uint64_t sid1 = 0, sid2 = 0;
+        REQUIRE(tracker.TryBeginSpooling(L"preview.pdf", sid1));
+        CHECK(tracker.GetPhase() == PrintUtils::PrintSessionPhase::Spooling);
+        CHECK(tracker.GetActiveDocName() == L"preview.pdf");
+        CHECK_FALSE(tracker.TryBeginDialog(L"other.pdf", sid2));
+        CHECK_FALSE(tracker.TryBeginSpooling(L"other.pdf", sid2));
+        CHECK(tracker.OnSpoolFinished(sid1));
+        CHECK(tracker.GetPhase() == PrintUtils::PrintSessionPhase::Idle);
+    }
 }

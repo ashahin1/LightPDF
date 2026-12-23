@@ -8,6 +8,7 @@
 #include "common_utils.hpp"
 #include <algorithm>
 #include <cmath>
+#include <tuple>
 
 namespace UIViews {
 
@@ -1962,7 +1963,7 @@ void AboutOverlayView::Render(
         ctx->DrawText(titleStr, (UINT32)wcslen(titleStr), res.textFormatTitle, titleRect, res.brushText);
     }
 
-    // Version pill badge (e.g. "v2.6.0") - positioned right after title
+    // Version pill badge (e.g. "v2.7.0") - positioned right after title
     float pillLeft = card.left + 114.0f;
     float pillTop = card.top + 19.0f;
     float pillRight = pillLeft + 58.0f;
@@ -1972,7 +1973,7 @@ void AboutOverlayView::Render(
         ctx->FillRoundedRectangle(D2D1::RoundedRect(pillRect, 4.0f, 4.0f), res.brushSuccess);
     }
     if (res.textFormatBtn && res.brushText) {
-        std::wstring verStr = info.version.empty() ? L"v2.6.0" : info.version;
+        std::wstring verStr = info.version.empty() ? L"v2.7.0" : info.version;
         ctx->DrawText(verStr.c_str(), (UINT32)verStr.length(), res.textFormatBtn, pillRect, res.brushText);
     }
 
@@ -2061,7 +2062,7 @@ void AboutOverlayView::Render(
     }
 
     wchar_t dpiBuf[128];
-    swprintf_s(dpiBuf, L"Display Scaling: %d%% (%d DPI) \x2022 Footprint: < 1.0 MB Standalone",
+    swprintf_s(dpiBuf, L"Display Scaling: %d%% (%d DPI) \x2022 Footprint: < 1.2 MB Standalone",
         (int)std::round(info.dpiScale * 100.0f), (int)std::round(info.dpiScale * 96.0f));
     D2D1_RECT_F dpiRect = D2D1::RectF(diagRect.left + 14.0f, diagRect.top + 46.0f, diagRect.right - 14.0f, diagRect.top + 65.0f);
     if (res.textFormatValue && res.brushSubText) {
@@ -2117,6 +2118,585 @@ void AboutOverlayView::Render(
     const wchar_t* okStr = L"OK";
     if (res.textFormatBtn && res.brushText) {
         ctx->DrawText(okStr, (UINT32)wcslen(okStr), res.textFormatBtn, okRect, res.brushText);
+    }
+}
+
+// =========================================================================
+// 14. Print Preview Overlay View
+// =========================================================================
+
+PrintPreviewUiId PrintPreviewView::HitTest(
+    POINT pt,
+    float dpi,
+    const std::vector<PrintPreviewHitBox>& hitBoxes,
+    D2D1_RECT_F cardRect,
+    int& outDropdownIdx
+) {
+    outDropdownIdx = -1;
+    D2D1_POINT_2F ptDip = DpiUtils::ToDip(pt, dpi);
+
+    // Reverse z-order so open dropdown popups always intercept clicks before controls underneath
+    for (size_t i = hitBoxes.size(); i > 0; --i) {
+        const auto& box = hitBoxes[i - 1];
+        if (DpiUtils::PointInRect(ptDip.x, ptDip.y, box.rect)) {
+            if (box.id == PrintPreviewUiId::DropdownItem) {
+                outDropdownIdx = box.itemIndex;
+            }
+            return box.id;
+        }
+    }
+
+    if (DpiUtils::PointInRect(ptDip.x, ptDip.y, cardRect)) {
+        return PrintPreviewUiId::CardBody;
+    }
+    return PrintPreviewUiId::Backdrop;
+}
+
+void PrintPreviewView::Render(
+    ID2D1DeviceContext* ctx,
+    const PrintPreviewState& state,
+    ID2D1Bitmap1* previewBitmap,
+    D2D1_SIZE_F previewIntrinsicSize,
+    uint8_t previewRotationTurns,
+    float dipWidth,
+    float dipHeight,
+    const PrintPreviewResources& res,
+    std::vector<PrintPreviewHitBox>& outHitBoxes,
+    D2D1_RECT_F& outCardRect,
+    D2D1_RECT_F& outDropdownRect,
+    D2D1_RECT_F& outPreviewAreaRect
+) {
+    outHitBoxes.clear();
+    outDropdownRect = D2D1::RectF(0.0f, 0.0f, 0.0f, 0.0f);
+    outPreviewAreaRect = D2D1::RectF(0.0f, 0.0f, 0.0f, 0.0f);
+    if (!ctx) return;
+
+    float cardW = (std::min)(960.0f, (std::max)(420.0f, dipWidth - 24.0f));
+    float cardH = (std::min)(636.0f, (std::max)(360.0f, dipHeight - 24.0f));
+    float cardX = (dipWidth - cardW) * 0.5f;
+    float cardY = (dipHeight - cardH) * 0.5f;
+    D2D1_RECT_F card = D2D1::RectF(cardX, cardY, cardX + cardW, cardY + cardH);
+    outCardRect = card;
+
+    // 1. Modal Backdrop & Card Chrome
+    DrawModalCardChrome(ctx, dipWidth, dipHeight, card, res.brushBackdrop, res.brushShadow, res.brushCardBg, res.brushBorder);
+
+    // 2. Header Bar
+    D2D1_RECT_F titleRect = D2D1::RectF(card.left + 22.0f, card.top + 10.0f, card.right - 60.0f, card.top + 34.0f);
+    const wchar_t* titleStr = L"Print Preview";
+    if (res.textFormatTitle && res.brushText) {
+        ctx->DrawText(titleStr, (UINT32)wcslen(titleStr), res.textFormatTitle, titleRect, res.brushText);
+    }
+
+    std::wstring subStr = state.docName + L"  \x2022  " + std::to_wstring(state.totalPages) +
+                          ((state.totalPages == 1) ? L" page" : L" pages");
+    D2D1_RECT_F subRect = D2D1::RectF(card.left + 22.0f, card.top + 33.0f, card.right - 60.0f, card.top + 51.0f);
+    if (res.textFormatSubtitle && res.brushSubText) {
+        ctx->DrawText(subStr.c_str(), (UINT32)subStr.length(), res.textFormatSubtitle, subRect, res.brushSubText, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    }
+
+    // Close Button [×]
+    D2D1_RECT_F closeRect = D2D1::RectF(card.right - 40.0f, card.top + 13.0f, card.right - 14.0f, card.top + 39.0f);
+    outHitBoxes.push_back({ PrintPreviewUiId::CloseModal, -1, closeRect });
+    bool closeHov = (state.hoveredId == PrintPreviewUiId::CloseModal);
+    if (closeHov && res.brushDanger) {
+        ctx->FillRoundedRectangle(D2D1::RoundedRect(closeRect, 4.0f, 4.0f), res.brushDanger);
+    }
+    if (res.textFormatClose) {
+        const wchar_t* closeSym = L"\x00D7";
+        ctx->DrawText(closeSym, 1, res.textFormatClose, closeRect, closeHov ? res.brushText : res.brushSubText);
+    }
+
+    float divY = card.top + 54.0f;
+    if (res.brushBorder) {
+        ctx->DrawLine(D2D1::Point2F(card.left + 16.0f, divY), D2D1::Point2F(card.right - 16.0f, divY), res.brushBorder, 1.0f);
+    }
+
+    // 3. Split-Pane Geometry
+    float sidebarW = 316.0f;
+    float vDivX = card.right - sidebarW - 14.0f;
+    float leftX = card.left + 18.0f;
+    float leftY = divY + 12.0f;
+    float leftW = (std::max)(120.0f, vDivX - leftX - 14.0f);
+    float leftH = (std::max)(120.0f, card.bottom - leftY - 12.0f);
+    outPreviewAreaRect = D2D1::RectF(leftX, leftY, leftX + leftW, leftY + leftH);
+
+    if (res.brushBorder) {
+        ctx->DrawLine(D2D1::Point2F(vDivX, divY + 10.0f), D2D1::Point2F(vDivX, card.bottom - 14.0f), res.brushBorder, 1.0f);
+    }
+
+    // 4. Left Pane: Live Virtual Paper Sheet
+    uint8_t normTurns = RotationUtils::NormalizeQuarterTurns(previewRotationTurns);
+    D2D1_SIZE_F effSize = RotationUtils::GetRotatedSize(previewIntrinsicSize, normTurns);
+    if (effSize.width <= 0.0f || effSize.height <= 0.0f) {
+        effSize = D2D1::SizeF(595.0f, 842.0f);
+    }
+
+    const auto& presets = PrintUtils::GetPaperPresets();
+    int pIdx = std::clamp(state.paperPresetIdx, 0, static_cast<int>(presets.size()) - 1);
+    const auto& preset = presets[pIdx];
+
+    short effOrient = DMORIENT_PORTRAIT;
+    if (state.orientation == PrintUtils::PrintOrientationMode::Landscape) {
+        effOrient = DMORIENT_LANDSCAPE;
+    } else if (state.orientation == PrintUtils::PrintOrientationMode::Auto) {
+        effOrient = PrintUtils::DetectOrientation(effSize);
+    }
+    bool isLandscape = (effOrient == DMORIENT_LANDSCAPE);
+    float pwMm = isLandscape ? preset.heightMm : preset.widthMm;
+    float phMm = isLandscape ? preset.widthMm : preset.heightMm;
+    float paperAspect = pwMm / phMm;
+
+    float pagerReserveH = 62.0f;
+    float availW = (std::max)(40.0f, leftW - 24.0f);
+    float availH = (std::max)(40.0f, leftH - pagerReserveH);
+    float paperW = availW;
+    float paperH = availH;
+    if (availW / availH > paperAspect) {
+        paperH = availH;
+        paperW = paperH * paperAspect;
+    } else {
+        paperW = availW;
+        paperH = paperW / paperAspect;
+    }
+
+    float paperX = leftX + (leftW - paperW) * 0.5f;
+    float paperY = leftY + (availH - paperH) * 0.5f;
+    D2D1_RECT_F paperRect = D2D1::RectF(paperX, paperY, paperX + paperW, paperY + paperH);
+
+    // Shadow & White Paper Sheet
+    if (res.brushShadow) {
+        ctx->FillRectangle(D2D1::RectF(paperRect.left + 4.0f, paperRect.top + 4.0f, paperRect.right + 4.0f, paperRect.bottom + 4.0f), res.brushShadow);
+    }
+    if (res.brushPaper) {
+        ctx->FillRectangle(paperRect, res.brushPaper);
+    }
+    if (res.brushBorder) {
+        ctx->DrawRectangle(paperRect, res.brushBorder, 1.0f);
+    }
+
+    // Printable Margin Box
+    float marginMm = 0.0f;
+    if (state.marginMode == PrintUtils::PrintMarginMode::Narrow) marginMm = 6.35f;
+    else if (state.marginMode == PrintUtils::PrintMarginMode::Normal) marginMm = 12.7f;
+
+    float mmToDip = paperW / pwMm;
+    float marginDip = marginMm * mmToDip;
+    D2D1_RECT_F marginRect = D2D1::RectF(
+        paperRect.left + marginDip,
+        paperRect.top + marginDip,
+        paperRect.right - marginDip,
+        paperRect.bottom - marginDip
+    );
+    if (marginRect.right <= marginRect.left || marginRect.bottom <= marginRect.top) {
+        marginRect = paperRect;
+    }
+
+    if (marginMm > 0.0f && res.brushBorder) {
+        ctx->DrawRectangle(marginRect, res.brushBorder, 0.75f);
+    }
+
+    // Render Live Preview Bitmap or Inline Validation Banner
+    if (!state.rangeError.empty()) {
+        D2D1_RECT_F errRect = D2D1::RectF(paperRect.left + 16.0f, paperRect.top + 16.0f, paperRect.right - 16.0f, paperRect.bottom - 16.0f);
+        if (res.textFormatFooter && res.brushDanger) {
+            std::wstring errMsg = L"Invalid page range\n\n" + state.rangeError;
+            ctx->DrawText(errMsg.c_str(), (UINT32)errMsg.length(), res.textFormatFooter, errRect, res.brushDanger);
+        }
+    } else if (previewBitmap && previewIntrinsicSize.width > 0.0f && previewIntrinsicSize.height > 0.0f) {
+        float mw = marginRect.right - marginRect.left;
+        float mh = marginRect.bottom - marginRect.top;
+        float effAspect = effSize.width / effSize.height;
+        float marginAspect = mw / mh;
+
+        float destW = mw;
+        float destH = mh;
+        if (state.scaleMode == PrintUtils::PrintScaleMode::FitToPage) {
+            if (marginAspect > effAspect) {
+                destH = mh;
+                destW = destH * effAspect;
+            } else {
+                destW = mw;
+                destH = destW / effAspect;
+            }
+        } else {
+            // Actual Size (100%): 72 PDF points = 25.4 mm
+            float physW_mm = (effSize.width / 72.0f) * 25.4f;
+            float physH_mm = (effSize.height / 72.0f) * 25.4f;
+            destW = physW_mm * mmToDip;
+            destH = physH_mm * mmToDip;
+        }
+
+        float destX = marginRect.left + (mw - destW) * 0.5f;
+        float destY = marginRect.top + (mh - destH) * 0.5f;
+        float intrinsicDrawW = (normTurns == 1 || normTurns == 3) ? destH : destW;
+        float intrinsicDrawH = (normTurns == 1 || normTurns == 3) ? destW : destH;
+
+        ctx->PushAxisAlignedClip(marginRect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+
+        D2D1::Matrix3x2F prevTransform;
+        ctx->GetTransform(&prevTransform);
+        D2D1::Matrix3x2F pageMat = RotationUtils::BuildPageDisplayMatrix(normTurns, intrinsicDrawW, intrinsicDrawH, destX, destY);
+        ctx->SetTransform(pageMat * prevTransform);
+
+        D2D1_RECT_F localRect = D2D1::RectF(0.0f, 0.0f, intrinsicDrawW, intrinsicDrawH);
+        if (state.colorMode == PrintUtils::PrintColorMode::Grayscale && res.colorMatrixEffect) {
+            D2D1_MATRIX_5X4_F grayMat = D2D1::Matrix5x4F(
+                0.2126f, 0.2126f, 0.2126f, 0.0f,
+                0.7152f, 0.7152f, 0.7152f, 0.0f,
+                0.0722f, 0.0722f, 0.0722f, 0.0f,
+                0.0f,    0.0f,    0.0f,    1.0f,
+                0.0f,    0.0f,    0.0f,    0.0f
+            );
+            res.colorMatrixEffect->SetInput(0, previewBitmap);
+            res.colorMatrixEffect->SetValue(D2D1_COLORMATRIX_PROP_COLOR_MATRIX, grayMat);
+            D2D1_SIZE_F bmpSz = previewBitmap->GetSize();
+            if (bmpSz.width > 0.0f && bmpSz.height > 0.0f) {
+                D2D1::Matrix3x2F scaleMat = D2D1::Matrix3x2F::Scale(intrinsicDrawW / bmpSz.width, intrinsicDrawH / bmpSz.height);
+                ctx->SetTransform(scaleMat * pageMat * prevTransform);
+                ctx->DrawImage(res.colorMatrixEffect, D2D1::Point2F(0.0f, 0.0f));
+            }
+            res.colorMatrixEffect->SetInput(0, nullptr);
+        } else {
+            ctx->DrawBitmap(previewBitmap, localRect, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR);
+        }
+
+        ctx->SetTransform(prevTransform);
+        ctx->PopAxisAlignedClip();
+    } else if (res.textFormatFooter && res.brushSubText) {
+        const wchar_t* loadStr = L"Rendering preview...";
+        ctx->DrawText(loadStr, (UINT32)wcslen(loadStr), res.textFormatFooter, paperRect, res.brushSubText);
+    }
+
+    // Inline Preview Pager Bar
+    float pagerY = card.bottom - 58.0f;
+    float pagerCenterX = leftX + leftW * 0.5f;
+    D2D1_RECT_F prevBtn = D2D1::RectF(pagerCenterX - 118.0f, pagerY, pagerCenterX - 88.0f, pagerY + 26.0f);
+    D2D1_RECT_F nextBtn = D2D1::RectF(pagerCenterX + 88.0f, pagerY, pagerCenterX + 118.0f, pagerY + 26.0f);
+    D2D1_RECT_F pageLbl = D2D1::RectF(pagerCenterX - 84.0f, pagerY, pagerCenterX + 84.0f, pagerY + 26.0f);
+
+    bool canPrev = (!state.resolvedPages.empty() && state.previewPos > 0);
+    bool canNext = (!state.resolvedPages.empty() && state.previewPos + 1 < state.resolvedPages.size());
+
+    outHitBoxes.push_back({ PrintPreviewUiId::PreviewPrev, -1, prevBtn });
+    outHitBoxes.push_back({ PrintPreviewUiId::PreviewNext, -1, nextBtn });
+
+    auto drawPagerBtn = [&](const D2D1_RECT_F& r, const wchar_t* sym, bool enabled, bool hov) {
+        ID2D1SolidColorBrush* bg = (enabled && hov) ? res.brushBtnHover : res.brushBtnBg;
+        if (bg) ctx->FillRoundedRectangle(D2D1::RoundedRect(r, 4.0f, 4.0f), bg);
+        if (res.brushBorder) ctx->DrawRoundedRectangle(D2D1::RoundedRect(r, 4.0f, 4.0f), res.brushBorder, 1.0f);
+        if (res.textFormatBtn) {
+            ctx->DrawText(sym, 1, res.textFormatBtn, r, enabled ? res.brushText : res.brushSubText);
+        }
+    };
+    drawPagerBtn(prevBtn, L"\x25C0", canPrev, state.hoveredId == PrintPreviewUiId::PreviewPrev);
+    drawPagerBtn(nextBtn, L"\x25B6", canNext, state.hoveredId == PrintPreviewUiId::PreviewNext);
+
+    wchar_t pagerBuf[96];
+    if (state.resolvedPages.empty()) {
+        swprintf_s(pagerBuf, L"0 / 0 pages");
+    } else {
+        uint32_t docP1 = state.resolvedPages[(std::min)(state.previewPos, state.resolvedPages.size() - 1)] + 1;
+        swprintf_s(pagerBuf, L"%zu of %zu  (p. %u)", state.previewPos + 1, state.resolvedPages.size(), docP1);
+    }
+    if (res.textFormatBtn && res.brushText) {
+        ctx->DrawText(pagerBuf, (UINT32)wcslen(pagerBuf), res.textFormatBtn, pageLbl, res.brushText);
+    }
+
+    // Preview Summary Footer
+    const wchar_t* shortPaper = (pIdx == 0) ? L"A4" : (pIdx == 1) ? L"Letter" : (pIdx == 2) ? L"Legal" : (pIdx == 3) ? L"A3" : L"A5";
+    std::wstring orientLabel = (state.orientation == PrintUtils::PrintOrientationMode::Auto)
+        ? (isLandscape ? L"Auto (Landscape)" : L"Auto (Portrait)")
+        : (isLandscape ? L"Landscape" : L"Portrait");
+    const wchar_t* scaleLabel = (state.scaleMode == PrintUtils::PrintScaleMode::FitToPage) ? L"Fit" : L"100%";
+    size_t sheetCount = state.resolvedPages.size() * static_cast<size_t>(state.copies);
+
+    wchar_t footerBuf[192];
+    if (!state.rangeError.empty()) {
+        swprintf_s(footerBuf, L"%s \x2022 %s \x2022 Fix page range to print", shortPaper, orientLabel.c_str());
+    } else {
+        swprintf_s(footerBuf, L"%s \x2022 %s \x2022 %s \x2022 %zu \x00D7 %lu = %zu %s%s",
+            shortPaper,
+            orientLabel.c_str(),
+            scaleLabel,
+            state.resolvedPages.size(),
+            static_cast<unsigned long>(state.copies),
+            sheetCount,
+            (sheetCount == 1) ? L"sheet" : L"sheets",
+            (state.copies > 1) ? (state.collate ? L" (Collated)" : L" (Uncollated)") : L""
+        );
+    }
+    D2D1_RECT_F footerRect = D2D1::RectF(leftX, card.bottom - 29.0f, leftX + leftW, card.bottom - 10.0f);
+    if (res.textFormatFooter && res.brushSubText) {
+        ctx->DrawText(footerBuf, (UINT32)wcslen(footerBuf), res.textFormatFooter, footerRect, res.brushSubText);
+    }
+
+    // 5. Right Sidebar Controls
+    float sideX = vDivX + 14.0f;
+    float sideW = card.right - 18.0f - sideX;
+    float curY = divY + 12.0f;
+
+    auto drawLabel = [&](const wchar_t* txt) {
+        D2D1_RECT_F r = D2D1::RectF(sideX, curY, sideX + sideW, curY + 14.0f);
+        if (res.textFormatSection && res.brushSubText) {
+            ctx->DrawText(txt, (UINT32)wcslen(txt), res.textFormatSection, r, res.brushSubText);
+        }
+        curY += 16.0f;
+    };
+
+    auto drawPillRow = [&](const std::vector<std::tuple<const wchar_t*, PrintPreviewUiId, bool>>& items, float gap = 5.0f) {
+        float h = 26.0f;
+        float n = static_cast<float>(items.size());
+        float w = (sideW - gap * (n - 1.0f)) / n;
+        for (size_t i = 0; i < items.size(); ++i) {
+            const auto& [lbl, id, active] = items[i];
+            D2D1_RECT_F r = D2D1::RectF(sideX + i * (w + gap), curY, sideX + i * (w + gap) + w, curY + h);
+            outHitBoxes.push_back({ id, -1, r });
+            bool hov = (state.hoveredId == id);
+            ID2D1SolidColorBrush* bg = active ? res.brushActivePill : (hov ? res.brushBtnHover : res.brushBtnBg);
+            ID2D1SolidColorBrush* brd = active ? res.brushAccent : res.brushBorder;
+            if (bg) ctx->FillRoundedRectangle(D2D1::RoundedRect(r, 4.0f, 4.0f), bg);
+            if (brd) ctx->DrawRoundedRectangle(D2D1::RoundedRect(r, 4.0f, 4.0f), brd, active ? 1.5f : 1.0f);
+            if (res.textFormatBtn) {
+                ctx->DrawText(lbl, (UINT32)wcslen(lbl), res.textFormatBtn, r, active ? res.brushText : res.brushSubText);
+            }
+        }
+        curY += h + 9.0f;
+    };
+
+    // Printer Selector + Preferences Button
+    drawLabel(L"PRINTER");
+    D2D1_RECT_F printerBtnRect = D2D1::RectF(sideX, curY, sideX + sideW - 72.0f, curY + 28.0f);
+    D2D1_RECT_F prefsBtnRect = D2D1::RectF(sideX + sideW - 66.0f, curY, sideX + sideW, curY + 28.0f);
+    outHitBoxes.push_back({ PrintPreviewUiId::PrinterDropdown, -1, printerBtnRect });
+    outHitBoxes.push_back({ PrintPreviewUiId::PrinterPrefs, -1, prefsBtnRect });
+
+    bool printerOpen = (state.openDropdown == PrintPreviewDropdown::Printer);
+    bool printerHov = (state.hoveredId == PrintPreviewUiId::PrinterDropdown);
+    if (res.brushInputBg) ctx->FillRoundedRectangle(D2D1::RoundedRect(printerBtnRect, 4.0f, 4.0f), res.brushInputBg);
+    if (res.brushBorder || res.brushAccent) {
+        ctx->DrawRoundedRectangle(D2D1::RoundedRect(printerBtnRect, 4.0f, 4.0f),
+            (printerOpen || printerHov) ? res.brushAccent : res.brushBorder, printerOpen ? 1.5f : 1.0f);
+    }
+    std::wstring printerLbl = state.printers.empty()
+        ? L"(No printers)"
+        : state.printers[std::clamp(state.selectedPrinterIdx, 0, static_cast<int>(state.printers.size()) - 1)];
+    if (res.textFormatInput && res.brushText) {
+        D2D1_RECT_F txtR = D2D1::RectF(printerBtnRect.left + 8.0f, printerBtnRect.top, printerBtnRect.right - 20.0f, printerBtnRect.bottom);
+        ctx->DrawText(printerLbl.c_str(), (UINT32)printerLbl.length(), res.textFormatInput, txtR, res.brushText, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    }
+    if (res.textFormatBtn && res.brushSubText) {
+        D2D1_RECT_F chevR = D2D1::RectF(printerBtnRect.right - 20.0f, printerBtnRect.top, printerBtnRect.right - 4.0f, printerBtnRect.bottom);
+        ctx->DrawText(printerOpen ? L"\x25B4" : L"\x25BE", 1, res.textFormatBtn, chevR, res.brushSubText);
+    }
+
+    bool prefsHov = (state.hoveredId == PrintPreviewUiId::PrinterPrefs);
+    ID2D1SolidColorBrush* prefsBg = prefsHov ? res.brushBtnHover : res.brushBtnBg;
+    if (prefsBg) ctx->FillRoundedRectangle(D2D1::RoundedRect(prefsBtnRect, 4.0f, 4.0f), prefsBg);
+    if (res.brushBorder) ctx->DrawRoundedRectangle(D2D1::RoundedRect(prefsBtnRect, 4.0f, 4.0f), res.brushBorder, 1.0f);
+    if (res.textFormatBtn && res.brushText) {
+        ctx->DrawText(L"Prefs...", 8, res.textFormatBtn, prefsBtnRect, res.brushText);
+    }
+    curY += 37.0f;
+
+    // Paper Size Dropdown
+    drawLabel(L"PAPER SIZE");
+    D2D1_RECT_F paperBtnRect = D2D1::RectF(sideX, curY, sideX + sideW, curY + 28.0f);
+    outHitBoxes.push_back({ PrintPreviewUiId::PaperDropdown, -1, paperBtnRect });
+    bool paperOpen = (state.openDropdown == PrintPreviewDropdown::PaperSize);
+    bool paperHov = (state.hoveredId == PrintPreviewUiId::PaperDropdown);
+    if (res.brushInputBg) ctx->FillRoundedRectangle(D2D1::RoundedRect(paperBtnRect, 4.0f, 4.0f), res.brushInputBg);
+    ctx->DrawRoundedRectangle(D2D1::RoundedRect(paperBtnRect, 4.0f, 4.0f),
+        (paperOpen || paperHov) ? res.brushAccent : res.brushBorder, paperOpen ? 1.5f : 1.0f);
+    if (res.textFormatInput && res.brushText) {
+        D2D1_RECT_F txtR = D2D1::RectF(paperBtnRect.left + 8.0f, paperBtnRect.top, paperBtnRect.right - 20.0f, paperBtnRect.bottom);
+        ctx->DrawText(preset.name, (UINT32)wcslen(preset.name), res.textFormatInput, txtR, res.brushText, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    }
+    if (res.textFormatBtn && res.brushSubText) {
+        D2D1_RECT_F chevR = D2D1::RectF(paperBtnRect.right - 20.0f, paperBtnRect.top, paperBtnRect.right - 4.0f, paperBtnRect.bottom);
+        ctx->DrawText(paperOpen ? L"\x25B4" : L"\x25BE", 1, res.textFormatBtn, chevR, res.brushSubText);
+    }
+    curY += 37.0f;
+
+    // Pages Range Mode + Custom Input
+    drawLabel(L"PAGES");
+    drawPillRow({
+        { L"All",     PrintPreviewUiId::PagesAll,     state.rangeMode == PrintUtils::PrintPageRangeMode::All },
+        { L"Current", PrintPreviewUiId::PagesCurrent, state.rangeMode == PrintUtils::PrintPageRangeMode::Current },
+        { L"Custom",  PrintPreviewUiId::PagesCustom,  state.rangeMode == PrintUtils::PrintPageRangeMode::Custom }
+    });
+
+    D2D1_RECT_F rangeBoxRect = D2D1::RectF(sideX, curY - 3.0f, sideX + sideW, curY + 25.0f);
+    outHitBoxes.push_back({ PrintPreviewUiId::PagesRangeInput, -1, rangeBoxRect });
+    bool rangeFocused = (state.activeEditField == PrintPreviewEditField::PageRange);
+    bool hasRangeErr = !state.rangeError.empty();
+    if (res.brushInputBg) ctx->FillRoundedRectangle(D2D1::RoundedRect(rangeBoxRect, 4.0f, 4.0f), res.brushInputBg);
+    ctx->DrawRoundedRectangle(D2D1::RoundedRect(rangeBoxRect, 4.0f, 4.0f),
+        hasRangeErr ? res.brushDanger : (rangeFocused ? res.brushAccent : res.brushBorder),
+        (rangeFocused || hasRangeErr) ? 1.5f : 1.0f);
+    std::wstring rangeDisplay = rangeFocused ? (state.rangeInput + L"|")
+        : (state.rangeMode == PrintUtils::PrintPageRangeMode::All
+            ? (L"All (1-" + std::to_wstring(state.totalPages) + L")")
+            : (state.rangeMode == PrintUtils::PrintPageRangeMode::Current
+                ? (L"Page " + std::to_wstring(state.currentDocPage + 1))
+                : state.rangeInput));
+    if (res.textFormatInput) {
+        D2D1_RECT_F txtR = D2D1::RectF(rangeBoxRect.left + 8.0f, rangeBoxRect.top, rangeBoxRect.right - 8.0f, rangeBoxRect.bottom);
+        ID2D1SolidColorBrush* txtBrush = (state.rangeMode == PrintUtils::PrintPageRangeMode::Custom || rangeFocused)
+            ? res.brushText : res.brushSubText;
+        ctx->DrawText(rangeDisplay.c_str(), (UINT32)rangeDisplay.length(), res.textFormatInput, txtR, txtBrush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    }
+    curY += 34.0f;
+
+    // Orientation
+    drawLabel(L"ORIENTATION");
+    drawPillRow({
+        { L"Auto",      PrintPreviewUiId::OrientAuto,      state.orientation == PrintUtils::PrintOrientationMode::Auto },
+        { L"Portrait",  PrintPreviewUiId::OrientPortrait,  state.orientation == PrintUtils::PrintOrientationMode::Portrait },
+        { L"Landscape", PrintPreviewUiId::OrientLandscape, state.orientation == PrintUtils::PrintOrientationMode::Landscape }
+    });
+
+    // Scale
+    drawLabel(L"SCALE");
+    drawPillRow({
+        { L"Fit to Page",  PrintPreviewUiId::ScaleFit,    state.scaleMode == PrintUtils::PrintScaleMode::FitToPage },
+        { L"Actual (100%)", PrintPreviewUiId::ScaleActual, state.scaleMode == PrintUtils::PrintScaleMode::ActualSize }
+    });
+
+    // Margins
+    drawLabel(L"MARGINS");
+    drawPillRow({
+        { L"None",   PrintPreviewUiId::MarginNone,   state.marginMode == PrintUtils::PrintMarginMode::None },
+        { L"Narrow", PrintPreviewUiId::MarginNarrow, state.marginMode == PrintUtils::PrintMarginMode::Narrow },
+        { L"Normal", PrintPreviewUiId::MarginNormal, state.marginMode == PrintUtils::PrintMarginMode::Normal }
+    });
+
+    // Color
+    drawLabel(L"COLOR");
+    drawPillRow({
+        { L"Color",     PrintPreviewUiId::ColorOriginal,  state.colorMode == PrintUtils::PrintColorMode::Color },
+        { L"Grayscale", PrintPreviewUiId::ColorGrayscale, state.colorMode == PrintUtils::PrintColorMode::Grayscale }
+    });
+
+    // Copies & Collate
+    drawLabel(L"COPIES & COLLATE");
+    D2D1_RECT_F minusRect = D2D1::RectF(sideX, curY, sideX + 28.0f, curY + 26.0f);
+    D2D1_RECT_F copiesRect = D2D1::RectF(sideX + 32.0f, curY, sideX + 94.0f, curY + 26.0f);
+    D2D1_RECT_F plusRect = D2D1::RectF(sideX + 98.0f, curY, sideX + 126.0f, curY + 26.0f);
+    D2D1_RECT_F collateRect = D2D1::RectF(sideX + 138.0f, curY, sideX + sideW, curY + 26.0f);
+    outHitBoxes.push_back({ PrintPreviewUiId::CopiesMinus, -1, minusRect });
+    outHitBoxes.push_back({ PrintPreviewUiId::CopiesInput, -1, copiesRect });
+    outHitBoxes.push_back({ PrintPreviewUiId::CopiesPlus, -1, plusRect });
+    outHitBoxes.push_back({ PrintPreviewUiId::CollateToggle, -1, collateRect });
+
+    auto drawStepBtn = [&](const D2D1_RECT_F& r, const wchar_t* sym, bool hov) {
+        ID2D1SolidColorBrush* bg = hov ? res.brushBtnHover : res.brushBtnBg;
+        if (bg) ctx->FillRoundedRectangle(D2D1::RoundedRect(r, 4.0f, 4.0f), bg);
+        if (res.brushBorder) ctx->DrawRoundedRectangle(D2D1::RoundedRect(r, 4.0f, 4.0f), res.brushBorder, 1.0f);
+        if (res.textFormatBtn && res.brushText) ctx->DrawText(sym, 1, res.textFormatBtn, r, res.brushText);
+    };
+    drawStepBtn(minusRect, L"\x2212", state.hoveredId == PrintPreviewUiId::CopiesMinus);
+    drawStepBtn(plusRect, L"+", state.hoveredId == PrintPreviewUiId::CopiesPlus);
+
+    bool copiesFocused = (state.activeEditField == PrintPreviewEditField::Copies);
+    if (res.brushInputBg) ctx->FillRoundedRectangle(D2D1::RoundedRect(copiesRect, 4.0f, 4.0f), res.brushInputBg);
+    ctx->DrawRoundedRectangle(D2D1::RoundedRect(copiesRect, 4.0f, 4.0f),
+        copiesFocused ? res.brushAccent : res.brushBorder, copiesFocused ? 1.5f : 1.0f);
+    std::wstring copiesStr = copiesFocused ? (state.copiesBuffer + L"|") : std::to_wstring(state.copies);
+    if (res.textFormatBtn && res.brushText) {
+        ctx->DrawText(copiesStr.c_str(), (UINT32)copiesStr.length(), res.textFormatBtn, copiesRect, res.brushText);
+    }
+
+    bool colHov = (state.hoveredId == PrintPreviewUiId::CollateToggle);
+    ID2D1SolidColorBrush* colBg = state.collate ? res.brushActivePill : (colHov ? res.brushBtnHover : res.brushBtnBg);
+    if (colBg) ctx->FillRoundedRectangle(D2D1::RoundedRect(collateRect, 4.0f, 4.0f), colBg);
+    ctx->DrawRoundedRectangle(D2D1::RoundedRect(collateRect, 4.0f, 4.0f),
+        state.collate ? res.brushAccent : res.brushBorder, state.collate ? 1.5f : 1.0f);
+    const wchar_t* colStr = state.collate ? L"\x2713 Collated" : L"Uncollated";
+    if (res.textFormatBtn) {
+        ctx->DrawText(colStr, (UINT32)wcslen(colStr), res.textFormatBtn, collateRect, state.collate ? res.brushText : res.brushSubText);
+    }
+
+    // Bottom Divider & Action Buttons
+    float actionDivY = card.bottom - 56.0f;
+    if (res.brushBorder) {
+        ctx->DrawLine(D2D1::Point2F(sideX, actionDivY), D2D1::Point2F(card.right - 18.0f, actionDivY), res.brushBorder, 1.0f);
+    }
+    D2D1_RECT_F sysDlgRect = D2D1::RectF(sideX, card.bottom - 44.0f, sideX + 148.0f, card.bottom - 14.0f);
+    D2D1_RECT_F printRect = D2D1::RectF(sideX + 158.0f, card.bottom - 44.0f, sideX + sideW, card.bottom - 14.0f);
+    outHitBoxes.push_back({ PrintPreviewUiId::SystemDialog, -1, sysDlgRect });
+    outHitBoxes.push_back({ PrintPreviewUiId::ExecutePrint, -1, printRect });
+
+    bool sysHov = (state.hoveredId == PrintPreviewUiId::SystemDialog);
+    ID2D1SolidColorBrush* sysBg = sysHov ? res.brushBtnHover : res.brushBtnBg;
+    if (sysBg) ctx->FillRoundedRectangle(D2D1::RoundedRect(sysDlgRect, 5.0f, 5.0f), sysBg);
+    if (res.brushBorder) ctx->DrawRoundedRectangle(D2D1::RoundedRect(sysDlgRect, 5.0f, 5.0f), res.brushBorder, 1.0f);
+    const wchar_t* sysStr = L"System Dialog...";
+    if (res.textFormatBtn && res.brushSubText && res.brushText) {
+        ctx->DrawText(sysStr, (UINT32)wcslen(sysStr), res.textFormatBtn, sysDlgRect, sysHov ? res.brushText : res.brushSubText);
+    }
+
+    bool canPrint = state.rangeError.empty() && !state.resolvedPages.empty() && state.copies >= 1 && state.copies <= 999;
+    bool printHov = (state.hoveredId == PrintPreviewUiId::ExecutePrint);
+    ID2D1SolidColorBrush* prBg = !canPrint ? res.brushBtnBg : (printHov ? res.brushPrimaryBtnHover : res.brushPrimaryBtn);
+    if (prBg) ctx->FillRoundedRectangle(D2D1::RoundedRect(printRect, 5.0f, 5.0f), prBg);
+    if (res.textFormatBtn) {
+        ctx->DrawText(L"Print", 5, res.textFormatBtn, printRect, canPrint ? res.brushText : res.brushSubText);
+    }
+
+    // 6. Expanded Dropdown Popup (Drawn Last for Top Z-Order)
+    if (state.openDropdown != PrintPreviewDropdown::None) {
+        D2D1_RECT_F anchor = (state.openDropdown == PrintPreviewDropdown::Printer) ? printerBtnRect : paperBtnRect;
+        int totalItems = (state.openDropdown == PrintPreviewDropdown::Printer)
+            ? static_cast<int>(state.printers.size())
+            : static_cast<int>(presets.size());
+        constexpr int MAX_VISIBLE_ROWS = 7;
+        int visibleRows = (std::min)(totalItems, MAX_VISIBLE_ROWS);
+        int maxOffset = (std::max)(0, totalItems - MAX_VISIBLE_ROWS);
+        int offset = std::clamp(state.dropdownScrollOffset, 0, maxOffset);
+
+        float rowH = 26.0f;
+        float popH = static_cast<float>(visibleRows) * rowH + 6.0f;
+        float popTop = anchor.bottom + 2.0f;
+        if (popTop + popH > card.bottom - 8.0f) {
+            popTop = (std::max)(card.top + 8.0f, anchor.top - popH - 2.0f);
+        }
+        float popW = (state.openDropdown == PrintPreviewDropdown::Printer) ? sideW : (anchor.right - anchor.left);
+        D2D1_RECT_F popRect = D2D1::RectF(anchor.left, popTop, anchor.left + popW, popTop + popH);
+        outDropdownRect = popRect;
+
+        if (res.brushShadow) {
+            ctx->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(popRect.left + 3.0f, popRect.top + 3.0f, popRect.right + 3.0f, popRect.bottom + 3.0f), 5.0f, 5.0f), res.brushShadow);
+        }
+        if (res.brushCardBg) {
+            ctx->FillRoundedRectangle(D2D1::RoundedRect(popRect, 5.0f, 5.0f), res.brushCardBg);
+        }
+        if (res.brushAccent) {
+            ctx->DrawRoundedRectangle(D2D1::RoundedRect(popRect, 5.0f, 5.0f), res.brushAccent, 1.0f);
+        }
+
+        int selIdx = (state.openDropdown == PrintPreviewDropdown::Printer) ? state.selectedPrinterIdx : state.paperPresetIdx;
+        for (int r = 0; r < visibleRows; ++r) {
+            int idx = offset + r;
+            D2D1_RECT_F itemRect = D2D1::RectF(popRect.left + 3.0f, popRect.top + 3.0f + r * rowH, popRect.right - 3.0f, popRect.top + 3.0f + (r + 1) * rowH);
+            outHitBoxes.push_back({ PrintPreviewUiId::DropdownItem, idx, itemRect });
+
+            bool isSel = (idx == selIdx);
+            bool isHov = (state.hoveredId == PrintPreviewUiId::DropdownItem && state.hoveredDropdownIdx == idx);
+            if (isHov && res.brushBtnHover) {
+                ctx->FillRoundedRectangle(D2D1::RoundedRect(itemRect, 3.0f, 3.0f), res.brushBtnHover);
+            } else if (isSel && res.brushActivePill) {
+                ctx->FillRoundedRectangle(D2D1::RoundedRect(itemRect, 3.0f, 3.0f), res.brushActivePill);
+            }
+
+            const wchar_t* label = (state.openDropdown == PrintPreviewDropdown::Printer)
+                ? state.printers[idx].c_str()
+                : presets[idx].name;
+            if (res.textFormatInput) {
+                D2D1_RECT_F txtR = D2D1::RectF(itemRect.left + 8.0f, itemRect.top, itemRect.right - 8.0f, itemRect.bottom);
+                ctx->DrawText(label, (UINT32)wcslen(label), res.textFormatInput, txtR, (isSel || isHov) ? res.brushText : res.brushSubText, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
+        }
     }
 }
 

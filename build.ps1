@@ -185,7 +185,8 @@ $sources = @(
     "src\recent_files_controller.cpp",
     "src\pdf_decryptor.cpp",
     "src\context_menu_controller.cpp",
-    "src\settings_controller.cpp"
+    "src\settings_controller.cpp",
+    "src\print_preview_controller.cpp"
 )
 
 # Recursive header dependency scanner with memoization
@@ -328,6 +329,7 @@ if ($needLink) {
         "shcore.lib",
         "windowscodecs.lib",
         "comdlg32.lib",
+        "winspool.lib",
         "advapi32.lib",
         "bcrypt.lib",
         "/OUT:$targetExe"

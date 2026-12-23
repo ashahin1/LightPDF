@@ -11,6 +11,7 @@
 #include <shobjidl.h>
 #include <shlobj.h>
 #include <commdlg.h>
+#include <winspool.h>
 #include <commctrl.h>
 #include <algorithm>
 #include <cmath>
@@ -49,6 +50,9 @@ AppWindow::~AppWindow() {
         m_bakePdfThread.join();
     }
     m_cancelPrint = true;
+    if (m_printPrefsThread.joinable()) {
+        m_printPrefsThread.join();
+    }
     if (m_printThread.joinable()) {
         m_printThread.join();
     }
@@ -294,6 +298,47 @@ LRESULT AppWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
     }
 
+    case WM_APP_PRINT_DIALOG_DONE: {
+        if (m_hwnd && IsWindow(m_hwnd)) {
+            EnableWindow(m_hwnd, TRUE);
+            SetForegroundWindow(m_hwnd);
+            SetActiveWindow(m_hwnd);
+            Render();
+        }
+        return 0;
+    }
+
+    case WM_APP_PRINT_STATUS: {
+        std::wstring toastMsg;
+        {
+            std::lock_guard<std::mutex> lock(m_printStatusMutex);
+            toastMsg.swap(m_pendingPrintToast);
+        }
+        if (!toastMsg.empty()) {
+            ShowToast(toastMsg);
+            Render();
+        }
+        return 0;
+    }
+
+    case WM_APP_PRINTER_PREFS_DONE: {
+        std::vector<BYTE> updatedDevMode;
+        {
+            std::lock_guard<std::mutex> lock(m_printPrefsMutex);
+            updatedDevMode.swap(m_pendingPrinterPrefsDevMode);
+        }
+        if (m_hwnd && IsWindow(m_hwnd)) {
+            EnableWindow(m_hwnd, TRUE);
+            SetForegroundWindow(m_hwnd);
+            SetActiveWindow(m_hwnd);
+        }
+        if (wParam != 0 && !updatedDevMode.empty() && m_printPreviewController.IsOpen()) {
+            m_printPreviewController.ApplyCustomDevMode(updatedDevMode);
+        }
+        Render();
+        return 0;
+    }
+
     case WM_APP_TTS_EVENT: {
         if (m_readAloudController.OnTtsEvent()) {
             if (m_readAloudController.NeedsNextPage()) {
@@ -420,21 +465,12 @@ LRESULT AppWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_LBUTTONDBLCLK:
         return HandleMouseEvent(msg, wParam, lParam);
 
+    case WM_CANCELMODE:
+        ReleaseMouseInteractionState(true);
+        return 0;
+
     case WM_RBUTTONDOWN: {
-        if (m_isPanning) {
-            m_isPanning = false;
-            ReleaseCapture();
-            SetCursor((m_toolMode == ToolMode::Hand) ? m_cursorHand : m_cursorArrow);
-        }
-        auto* pTab = GetActiveTab();
-        if (pTab && pTab->selection.isDragging) {
-            pTab->selection.isDragging = false;
-            ReleaseCapture();
-        }
-        if (m_isDraggingScrollbar) {
-            m_isDraggingScrollbar = false;
-            ReleaseCapture();
-        }
+        ReleaseMouseInteractionState(true);
         break;
     }
 
@@ -498,6 +534,12 @@ LRESULT AppWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
 
     case WM_CHAR:
+        if (m_printPreviewController.IsOpen()) {
+            if (m_printPreviewController.HandleChar((wchar_t)wParam)) {
+                Render();
+            }
+            return 0;
+        }
         if (m_showPasswordOverlay) {
             if (wParam >= 32 && wParam != 127) {
                 if (m_passwordInput.size() < 256) {
@@ -549,6 +591,16 @@ LRESULT AppWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         }
         return 0;
 
+    case WM_CLOSE:
+        if (m_printSession.IsDialogOpen()) {
+            HWND hPopup = GetLastActivePopup(m_hwnd);
+            if (hPopup && hPopup != m_hwnd && IsWindow(hPopup)) {
+                SetForegroundWindow(hPopup);
+            }
+            return 0;
+        }
+        break;
+
     case WM_DESTROY:
         if (m_settingsController.Get().keepRecentHistory) {
             for (size_t i = 0; i < m_tabController.GetTabCount(); ++i) {
@@ -570,6 +622,22 @@ LRESULT AppWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
 LRESULT AppWindow::HandleMouseEvent(UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
     case WM_MOUSEWHEEL: {
+        if (m_printPreviewController.IsOpen()) {
+            short delta = GET_WHEEL_DELTA_WPARAM(wParam);
+            POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+            ScreenToClient(m_hwnd, &pt);
+            const auto& pState = m_printPreviewController.GetState();
+            if (pState.openDropdown != PrintPreviewDropdown::None && m_renderer.IsPointInPrintPreviewDropdown(pt)) {
+                m_printPreviewController.ScrollDropdown((delta > 0) ? -1 : 1);
+                Render();
+            } else if (m_renderer.IsPointInPrintPreviewArea(pt)) {
+                bool changed = (delta > 0)
+                    ? m_printPreviewController.PrevPreviewPage()
+                    : m_printPreviewController.NextPreviewPage();
+                if (changed) Render();
+            }
+            return 0;
+        }
         if (m_showProperties || m_showOptions || m_showAbout) return 0;
         if (m_isDraggingScrollbar) return 0;
         auto* pTab = GetActiveTab();
@@ -600,6 +668,7 @@ LRESULT AppWindow::HandleMouseEvent(UINT msg, WPARAM wParam, LPARAM lParam) {
     }
 
     case WM_MOUSEHWHEEL: {
+        if (m_printPreviewController.IsOpen()) return 0;
         if (m_showProperties || m_showOptions || m_showAbout) return 0;
         if (m_isDraggingScrollbar) return 0;
         auto* pTab = GetActiveTab();
@@ -613,6 +682,12 @@ LRESULT AppWindow::HandleMouseEvent(UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_LBUTTONDOWN:
     case WM_MBUTTONDOWN: {
         POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+        RECT rcClient = {};
+        GetClientRect(m_hwnd, &rcClient);
+        if (!PtInRect(&rcClient, pt)) {
+            ReleaseMouseInteractionState(true);
+            return 0;
+        }
         float dipScale = 96.0f / m_renderer.GetDpi();
         float dipX = (float)pt.x * dipScale;
         float dipY = (float)pt.y * dipScale;
@@ -817,7 +892,7 @@ LRESULT AppWindow::HandleMouseEvent(UINT msg, WPARAM wParam, LPARAM lParam) {
     }
 
     case WM_SETCURSOR:
-        if (LOWORD(lParam) == HTCLIENT && m_isLaserActive) {
+        if (LOWORD(lParam) == HTCLIENT && m_isLaserActive && !m_printPreviewController.IsOpen()) {
             if (!m_isFullscreen || !m_showPresenterBar || m_presenterBarHoveredBtn < 0 || m_presenterBarHoveredBtn > 4) {
                 SetCursor(NULL);
                 return TRUE;
@@ -832,6 +907,26 @@ LRESULT AppWindow::HandleMouseEvent(UINT msg, WPARAM wParam, LPARAM lParam) {
         float dipY = (float)pt.y * dipScale;
         float dipW = (float)m_renderer.GetWidth() * dipScale;
         float topOffset = GetTopOffset();
+
+        // 0000. Print Preview modal hover detection
+        if (m_printPreviewController.IsOpen()) {
+            int dropIdx = -1;
+            PrintPreviewUiId hit = m_renderer.HitTestPrintPreviewOverlay(pt, dropIdx);
+            auto& pState = m_printPreviewController.GetMutableState();
+            if (hit != pState.hoveredId || dropIdx != pState.hoveredDropdownIdx) {
+                pState.hoveredId = hit;
+                pState.hoveredDropdownIdx = dropIdx;
+                Render();
+            }
+            if (hit == PrintPreviewUiId::PagesRangeInput || hit == PrintPreviewUiId::CopiesInput) {
+                SetCursor(m_cursorIBeam);
+            } else if (hit != PrintPreviewUiId::None && hit != PrintPreviewUiId::Backdrop && hit != PrintPreviewUiId::CardBody) {
+                SetCursor(m_cursorHand);
+            } else {
+                SetCursor(m_cursorArrow);
+            }
+            return 0;
+        }
 
         // 000. Password prompt hover detection
         if (m_showPasswordOverlay) {
@@ -1169,14 +1264,12 @@ LRESULT AppWindow::HandleMouseEvent(UINT msg, WPARAM wParam, LPARAM lParam) {
             float dx = (float)(GET_X_LPARAM(lParam) - m_linkMouseDownPt.x) * dipScale;
             float dy = (float)(GET_Y_LPARAM(lParam) - m_linkMouseDownPt.y) * dipScale;
             if ((dx * dx + dy * dy) <= 16.0f) {
-                if (pTab && !pTab->selection.HasSelection()) {
+                PdfLink linkToActivate = m_mouseDownLink;
+                if (pTab) {
                     pTab->selection.Clear();
                 }
-                if (m_isPanning) {
-                    m_isPanning = false;
-                    ReleaseCapture();
-                }
-                ActivatePdfLink(m_mouseDownLink);
+                ReleaseMouseInteractionState(true);
+                ActivatePdfLink(linkToActivate);
                 return 0;
             }
         }
@@ -1205,23 +1298,8 @@ LRESULT AppWindow::HandleMouseEvent(UINT msg, WPARAM wParam, LPARAM lParam) {
     }
 
     case WM_CAPTURECHANGED: {
-        auto* pTab = GetActiveTab();
-        if (pTab && pTab->selection.isDragging) {
-            pTab->selection.isDragging = false;
-            if (!pTab->selection.HasSelection()) {
-                pTab->selection.active = false;
-            }
-            Render();
-        }
-        if (m_isDraggingScrollbar) {
-            m_isDraggingScrollbar = false;
-            ShowScrollbar();
-            Render();
-        }
-        if (m_isPanning) {
-            m_isPanning = false;
-            SetCursor((m_toolMode == ToolMode::Hand) ? m_cursorHand : m_cursorArrow);
-        }
+        ReleaseMouseInteractionState(false);
+        Render();
         return 0;
     }
 
@@ -1230,6 +1308,7 @@ LRESULT AppWindow::HandleMouseEvent(UINT msg, WPARAM wParam, LPARAM lParam) {
             m_justOpenedRecent = false;
             return 0;
         }
+        if (m_printPreviewController.IsOpen()) return 0;
         if (m_showProperties || m_showOptions || m_showAbout) return 0;
         POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
         float topOffset = GetTopOffset();
@@ -1347,6 +1426,15 @@ LRESULT AppWindow::HandleMouseEvent(UINT msg, WPARAM wParam, LPARAM lParam) {
 }
 
 bool AppWindow::HandleModalMouseDown(UINT msg, POINT pt, float dipScale, float dipX, float dipY) {
+    if (m_printPreviewController.IsOpen()) {
+        if (msg == WM_LBUTTONDOWN) {
+            int dropIdx = -1;
+            PrintPreviewUiId hit = m_renderer.HitTestPrintPreviewOverlay(pt, dropIdx);
+            HandlePrintPreviewClick(hit, dropIdx);
+        }
+        return true;
+    }
+
     if (msg == WM_LBUTTONDOWN && m_showPasswordOverlay) {
         int pwdHit = m_renderer.HitTestPasswordOverlay(pt);
         if (pwdHit == 1 || pwdHit == 4 || pwdHit == -1) {
@@ -1478,6 +1566,48 @@ bool AppWindow::HandleModalMouseDown(UINT msg, POINT pt, float dipScale, float d
 }
 
 bool AppWindow::HandleModalKeyDown(WPARAM wParam, bool isCtrlDown, bool isShiftDown) {
+    if (m_printPreviewController.IsOpen()) {
+        auto& pState = m_printPreviewController.GetMutableState();
+        if (wParam == VK_ESCAPE) {
+            if (pState.openDropdown != PrintPreviewDropdown::None) {
+                pState.openDropdown = PrintPreviewDropdown::None;
+                Render();
+            } else {
+                ClosePrintPreview();
+                Render();
+            }
+            return true;
+        } else if (wParam == VK_RETURN) {
+            if (pState.activeEditField != PrintPreviewEditField::None) {
+                m_printPreviewController.CommitActiveEdit();
+                Render();
+            } else if (m_printPreviewController.CanExecutePrint()) {
+                ExecutePrintFromPreview();
+            }
+            return true;
+        } else if (wParam == VK_BACK) {
+            if (m_printPreviewController.HandleBackspace()) {
+                Render();
+            }
+            return true;
+        } else if (wParam == 'V' && isCtrlDown) {
+            std::wstring clip = ClipboardUtils::GetText(m_hwnd);
+            if (!clip.empty() && m_printPreviewController.HandlePaste(clip)) {
+                Render();
+            }
+            return true;
+        } else if (pState.activeEditField == PrintPreviewEditField::None) {
+            if (wParam == VK_LEFT || wParam == VK_PRIOR || wParam == VK_UP) {
+                if (m_printPreviewController.PrevPreviewPage()) Render();
+                return true;
+            } else if (wParam == VK_RIGHT || wParam == VK_NEXT || wParam == VK_DOWN) {
+                if (m_printPreviewController.NextPreviewPage()) Render();
+                return true;
+            }
+        }
+        return true;
+    }
+
     if (m_showPasswordOverlay) {
         if (wParam == VK_ESCAPE) {
             CancelPasswordPrompt();
@@ -2124,6 +2254,12 @@ LRESULT AppWindow::HandleKeyDown(WPARAM wParam, [[maybe_unused]] LPARAM lParam) 
                 ShowToast(L"Cancelling Searchable PDF generation...");
                 return 0;
             }
+            if (m_printSession.GetPhase() == PrintUtils::PrintSessionPhase::Spooling) {
+                m_cancelPrint = true;
+                ShowToast(L"Cancelling print job...");
+                Render();
+                return 0;
+            }
             if (m_readAloudController.IsActive()) {
                 StopReadAloud();
                 return 0;
@@ -2204,6 +2340,7 @@ void AppWindow::EnqueueSaveDone(bool success, const std::wstring& targetPath, co
 
 void AppWindow::OpenTab(const std::wstring& path) {
     if (path.empty()) return;
+    if (m_printPreviewController.IsOpen()) ClosePrintPreview();
 
     std::wstring resolvedPath;
     bool alreadyOpen = false;
@@ -2261,6 +2398,7 @@ void AppWindow::OpenTab(const std::wstring& path) {
 void AppWindow::OpenRecentFile(size_t index) {
     const auto& items = m_recentController.GetItems();
     if (index >= items.size()) return;
+    if (m_printPreviewController.IsOpen()) ClosePrintPreview();
 
     RecentFileItem item = items[index];
     std::wstring resolvedPath;
@@ -2306,6 +2444,7 @@ void AppWindow::ReopenClosedTab() {
         ShowToast(L"No closed tabs to reopen");
         return;
     }
+    if (m_printPreviewController.IsOpen()) ClosePrintPreview();
 
     std::wstring resolvedPath;
     bool alreadyOpen = false;
@@ -2477,6 +2616,9 @@ void AppWindow::RecordClosedTab(const DocumentTab& tab) {
 }
 
 void AppWindow::OnActiveTabChanged() {
+    ReleaseMouseInteractionState(true);
+    ClearHoveredLink();
+    ClosePrintPreview();
     m_renderer.InvalidatePageCache();
     if (m_showProperties) {
         ShowDocumentProperties();
@@ -2491,6 +2633,10 @@ void AppWindow::OnActiveTabChanged() {
 
 void AppWindow::CloseTab(size_t index) {
     if (index >= m_tabController.GetTabCount()) return;
+
+    ReleaseMouseInteractionState(true);
+    ClearHoveredLink();
+    ClosePrintPreview();
 
     if (const auto* pTab = m_tabController.GetTab(index)) {
         RecordClosedTab(*pTab);
@@ -2610,25 +2756,627 @@ void AppWindow::OpenFileDialog() {
     }
 }
 
+void AppWindow::PostPrintStatusToast(const std::wstring& message) {
+    {
+        std::lock_guard<std::mutex> lock(m_printStatusMutex);
+        m_pendingPrintToast = message;
+    }
+    if (m_hwnd && IsWindow(m_hwnd)) {
+        PostMessageW(m_hwnd, WM_APP_PRINT_STATUS, 0, 0);
+    }
+}
+
+namespace {
+
+std::wstring ExtractPrinterDeviceName(HGLOBAL hDevNames) {
+    if (!hDevNames) return L"";
+    SIZE_T dnBytes = GlobalSize(hDevNames);
+    const auto* pDevNames = static_cast<const DEVNAMES*>(GlobalLock(hDevNames));
+    std::wstring devName;
+    if (pDevNames && dnBytes >= sizeof(DEVNAMES) && pDevNames->wDeviceOffset > 0) {
+        SIZE_T byteOffset = static_cast<SIZE_T>(pDevNames->wDeviceOffset) * sizeof(wchar_t);
+        if (byteOffset < dnBytes) {
+            const wchar_t* rawDevName = reinterpret_cast<const wchar_t*>(
+                reinterpret_cast<const BYTE*>(pDevNames) + byteOffset
+            );
+            SIZE_T maxChars = (dnBytes - byteOffset) / sizeof(wchar_t);
+            size_t devLen = wcsnlen(rawDevName, maxChars);
+            if (devLen > 0) {
+                devName.assign(rawDevName, devLen);
+            }
+        }
+    }
+    if (pDevNames) {
+        GlobalUnlock(hDevNames);
+    }
+    return devName;
+}
+
+bool ApplyDevModeSettings(
+    HGLOBAL hDevMode,
+    const std::wstring& devName,
+    short desiredOrient,
+    bool applyOrient,
+    bool forceSingleCopy
+) {
+    if (!hDevMode) return false;
+    auto* pDevMode = static_cast<DEVMODEW*>(GlobalLock(hDevMode));
+    if (!pDevMode) return false;
+
+    if (applyOrient) {
+        pDevMode->dmOrientation = desiredOrient;
+        pDevMode->dmFields |= DM_ORIENTATION;
+    }
+    if (forceSingleCopy) {
+        pDevMode->dmCopies = 1;
+        pDevMode->dmFields |= DM_COPIES;
+    }
+
+    // Merge public DEVMODE fields into driver-private data so V4 / PrintTicket drivers
+    // (e.g. Microsoft Print to PDF) reflect orientation changes consistently.
+    if (!devName.empty()) {
+        HANDLE hPrinter = nullptr;
+        if (OpenPrinterW(const_cast<LPWSTR>(devName.c_str()), &hPrinter, nullptr) && hPrinter) {
+            DocumentPropertiesW(
+                nullptr,
+                hPrinter,
+                const_cast<LPWSTR>(devName.c_str()),
+                pDevMode,
+                pDevMode,
+                DM_IN_BUFFER | DM_OUT_BUFFER
+            );
+            ClosePrinter(hPrinter);
+        }
+    }
+
+    // Re-assert single copy after driver merge to guarantee no spooler multiplication.
+    if (forceSingleCopy) {
+        pDevMode->dmCopies = 1;
+        pDevMode->dmFields |= DM_COPIES;
+    }
+
+    GlobalUnlock(hDevMode);
+    return true;
+}
+
+} // anonymous namespace
+
 void AppWindow::PromptPrint() {
+    OpenPrintPreview();
+}
+
+void AppWindow::OpenPrintPreview() {
+    auto phase = m_printSession.GetPhase();
+    if (phase == PrintUtils::PrintSessionPhase::DialogOpen) {
+        HWND hPopup = GetLastActivePopup(m_hwnd);
+        if (hPopup && hPopup != m_hwnd && IsWindow(hPopup)) {
+            SetForegroundWindow(hPopup);
+        }
+        return;
+    }
+    if (phase == PrintUtils::PrintSessionPhase::Spooling) {
+        ShowToast(L"Print job already in progress (Esc to cancel)");
+        Render();
+        return;
+    }
+
     auto* pTab = GetActiveTab();
     if (!pTab || !pTab->document.IsLoaded() || pTab->document.GetPageCount() == 0) {
         return;
     }
-    if (m_isPrinting.exchange(true)) {
+
+    ReleaseMouseInteractionState(true);
+    ClearHoveredLink();
+    m_showHelp = false;
+    m_showProperties = false;
+    m_showOptions = false;
+    m_showAbout = false;
+    m_showGoToPage = false;
+    m_recentController.CloseSwitcher();
+
+    std::vector<std::wstring> printers;
+    int defaultIdx = 0;
+    PrintPreviewController::EnumerateSystemPrinters(printers, defaultIdx);
+
+    m_renderer.InvalidatePrintPreviewCache();
+    m_printPreviewController.Open(
+        pTab->document.GetFileName(),
+        pTab->document.GetPageCount(),
+        pTab->currentPage,
+        printers,
+        defaultIdx
+    );
+    Render();
+}
+
+void AppWindow::ClosePrintPreview() {
+    if (!m_printPreviewController.IsOpen()) return;
+    m_printPreviewController.Close();
+    m_renderer.InvalidatePrintPreviewCache();
+}
+
+void AppWindow::HandlePrintPreviewClick(PrintPreviewUiId id, int dropdownIdx) {
+    auto& state = m_printPreviewController.GetMutableState();
+
+    // Clicking outside an open dropdown closes the dropdown first
+    if (state.openDropdown != PrintPreviewDropdown::None &&
+        id != PrintPreviewUiId::DropdownItem &&
+        id != PrintPreviewUiId::PrinterDropdown &&
+        id != PrintPreviewUiId::PaperDropdown) {
+        state.openDropdown = PrintPreviewDropdown::None;
+        state.hoveredDropdownIdx = -1;
+        if (id == PrintPreviewUiId::Backdrop || id == PrintPreviewUiId::CardBody) {
+            Render();
+            return;
+        }
+    }
+
+    switch (id) {
+    case PrintPreviewUiId::CloseModal:
+    case PrintPreviewUiId::Backdrop:
+        ClosePrintPreview();
+        Render();
+        break;
+    case PrintPreviewUiId::CardBody:
+        m_printPreviewController.CommitActiveEdit();
+        Render();
+        break;
+    case PrintPreviewUiId::PreviewPrev:
+        if (m_printPreviewController.PrevPreviewPage()) Render();
+        break;
+    case PrintPreviewUiId::PreviewNext:
+        if (m_printPreviewController.NextPreviewPage()) Render();
+        break;
+    case PrintPreviewUiId::PrinterDropdown:
+        m_printPreviewController.ToggleDropdown(PrintPreviewDropdown::Printer);
+        Render();
+        break;
+    case PrintPreviewUiId::PaperDropdown:
+        m_printPreviewController.ToggleDropdown(PrintPreviewDropdown::PaperSize);
+        Render();
+        break;
+    case PrintPreviewUiId::DropdownItem:
+        if (state.openDropdown == PrintPreviewDropdown::Printer) {
+            m_printPreviewController.SelectPrinter(dropdownIdx);
+        } else if (state.openDropdown == PrintPreviewDropdown::PaperSize) {
+            m_printPreviewController.SetPaperPreset(dropdownIdx);
+        }
+        Render();
+        break;
+    case PrintPreviewUiId::PrinterPrefs:
+        OpenPrinterPreferences();
+        break;
+    case PrintPreviewUiId::PagesAll:
+        m_printPreviewController.SetRangeMode(PrintUtils::PrintPageRangeMode::All);
+        Render();
+        break;
+    case PrintPreviewUiId::PagesCurrent:
+        m_printPreviewController.SetRangeMode(PrintUtils::PrintPageRangeMode::Current);
+        Render();
+        break;
+    case PrintPreviewUiId::PagesCustom:
+        m_printPreviewController.SetRangeMode(PrintUtils::PrintPageRangeMode::Custom);
+        Render();
+        break;
+    case PrintPreviewUiId::PagesRangeInput:
+        m_printPreviewController.FocusEditField(PrintPreviewEditField::PageRange);
+        Render();
+        break;
+    case PrintPreviewUiId::OrientAuto:
+        m_printPreviewController.SetOrientation(PrintUtils::PrintOrientationMode::Auto);
+        Render();
+        break;
+    case PrintPreviewUiId::OrientPortrait:
+        m_printPreviewController.SetOrientation(PrintUtils::PrintOrientationMode::Portrait);
+        Render();
+        break;
+    case PrintPreviewUiId::OrientLandscape:
+        m_printPreviewController.SetOrientation(PrintUtils::PrintOrientationMode::Landscape);
+        Render();
+        break;
+    case PrintPreviewUiId::ScaleFit:
+        m_printPreviewController.SetScaleMode(PrintUtils::PrintScaleMode::FitToPage);
+        Render();
+        break;
+    case PrintPreviewUiId::ScaleActual:
+        m_printPreviewController.SetScaleMode(PrintUtils::PrintScaleMode::ActualSize);
+        Render();
+        break;
+    case PrintPreviewUiId::MarginNone:
+        m_printPreviewController.SetMarginMode(PrintUtils::PrintMarginMode::None);
+        Render();
+        break;
+    case PrintPreviewUiId::MarginNarrow:
+        m_printPreviewController.SetMarginMode(PrintUtils::PrintMarginMode::Narrow);
+        Render();
+        break;
+    case PrintPreviewUiId::MarginNormal:
+        m_printPreviewController.SetMarginMode(PrintUtils::PrintMarginMode::Normal);
+        Render();
+        break;
+    case PrintPreviewUiId::ColorOriginal:
+        m_printPreviewController.SetColorMode(PrintUtils::PrintColorMode::Color);
+        Render();
+        break;
+    case PrintPreviewUiId::ColorGrayscale:
+        m_printPreviewController.SetColorMode(PrintUtils::PrintColorMode::Grayscale);
+        Render();
+        break;
+    case PrintPreviewUiId::CopiesMinus:
+        m_printPreviewController.AdjustCopies(-1);
+        Render();
+        break;
+    case PrintPreviewUiId::CopiesPlus:
+        m_printPreviewController.AdjustCopies(1);
+        Render();
+        break;
+    case PrintPreviewUiId::CopiesInput:
+        m_printPreviewController.FocusEditField(PrintPreviewEditField::Copies);
+        Render();
+        break;
+    case PrintPreviewUiId::CollateToggle:
+        m_printPreviewController.ToggleCollate();
+        Render();
+        break;
+    case PrintPreviewUiId::SystemDialog:
+        ClosePrintPreview();
+        PromptSystemPrint();
+        break;
+    case PrintPreviewUiId::ExecutePrint:
+        ExecutePrintFromPreview();
+        break;
+    default:
+        break;
+    }
+}
+
+void AppWindow::OpenPrinterPreferences() {
+    if (!m_printPreviewController.IsOpen()) return;
+    std::wstring printerName = m_printPreviewController.GetSelectedPrinterName();
+    if (printerName.empty()) return;
+
+    uint64_t sessionId = 0;
+    if (!m_printSession.TryBeginDialog(m_printPreviewController.GetState().docName, sessionId)) {
         return;
     }
+
+    if (m_printPrefsThread.joinable()) {
+        m_printPrefsThread.join();
+    }
+
+    const auto& state = m_printPreviewController.GetState();
+    std::vector<BYTE> seedDevMode = state.customDevMode;
+    const auto& presets = PrintUtils::GetPaperPresets();
+    int pIdx = std::clamp(state.paperPresetIdx, 0, static_cast<int>(presets.size()) - 1);
+    short paperCode = presets[pIdx].dmPaperCode;
+
+    short desiredOrient = DMORIENT_PORTRAIT;
+    if (auto* pTab = GetActiveTab(); pTab && pTab->document.IsLoaded()) {
+        uint32_t previewPage = m_printPreviewController.GetCurrentPreviewDocPage();
+        desiredOrient = m_printPreviewController.GetEffectiveOrientationForSize(pTab->GetEffectivePageSize(previewPage));
+    } else if (state.orientation == PrintUtils::PrintOrientationMode::Landscape) {
+        desiredOrient = DMORIENT_LANDSCAPE;
+    }
+
+    HWND hwnd = m_hwnd;
+    EnableWindow(hwnd, FALSE);
+
+    m_printPrefsThread = std::thread([this, hwnd, sessionId, printerName, seedDevMode, paperCode, desiredOrient]() mutable {
+        HRESULT hrCo = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        bool accepted = false;
+        std::vector<BYTE> outBuf;
+
+        HANDLE hPrinter = nullptr;
+        if (OpenPrinterW(const_cast<LPWSTR>(printerName.c_str()), &hPrinter, nullptr) && hPrinter) {
+            LONG dmSize = DocumentPropertiesW(nullptr, hPrinter, const_cast<LPWSTR>(printerName.c_str()), nullptr, nullptr, 0);
+            if (dmSize >= static_cast<LONG>(sizeof(DEVMODEW))) {
+                outBuf.resize(static_cast<size_t>(dmSize), 0);
+                auto* pDm = reinterpret_cast<DEVMODEW*>(outBuf.data());
+                bool haveDm = false;
+                if (seedDevMode.size() == outBuf.size()) {
+                    std::memcpy(outBuf.data(), seedDevMode.data(), outBuf.size());
+                    haveDm = true;
+                } else {
+                    haveDm = (DocumentPropertiesW(nullptr, hPrinter, const_cast<LPWSTR>(printerName.c_str()), pDm, nullptr, DM_OUT_BUFFER) >= 0);
+                }
+                if (haveDm) {
+                    pDm->dmPaperSize = paperCode;
+                    pDm->dmFields |= DM_PAPERSIZE;
+                    pDm->dmOrientation = desiredOrient;
+                    pDm->dmFields |= DM_ORIENTATION;
+                    LONG res = DocumentPropertiesW(
+                        hwnd,
+                        hPrinter,
+                        const_cast<LPWSTR>(printerName.c_str()),
+                        pDm,
+                        pDm,
+                        DM_IN_PROMPT | DM_IN_BUFFER | DM_OUT_BUFFER
+                    );
+                    accepted = (res == IDOK);
+                }
+            }
+            ClosePrinter(hPrinter);
+        }
+
+        if (accepted && !outBuf.empty()) {
+            std::lock_guard<std::mutex> lock(m_printPrefsMutex);
+            m_pendingPrinterPrefsDevMode = std::move(outBuf);
+        }
+
+        if (SUCCEEDED(hrCo)) {
+            CoUninitialize();
+        }
+        m_printSession.OnDialogCanceled(sessionId);
+        if (hwnd && IsWindow(hwnd)) {
+            PostMessageW(hwnd, WM_APP_PRINTER_PREFS_DONE, accepted ? 1 : 0, 0);
+        }
+    });
+}
+
+void AppWindow::ExecutePrintFromPreview() {
+    m_printPreviewController.CommitActiveEdit();
+    if (!m_printPreviewController.CanExecutePrint()) {
+        Render();
+        return;
+    }
+
+    auto* pTab = GetActiveTab();
+    if (!pTab || !pTab->document.IsLoaded() || pTab->document.GetPageCount() == 0) {
+        ClosePrintPreview();
+        Render();
+        return;
+    }
+
+    const auto& st = m_printPreviewController.GetState();
+    std::wstring docName = pTab->document.GetFileName();
+    std::wstring printerName = m_printPreviewController.GetSelectedPrinterName();
+    std::vector<BYTE> customDevMode = st.customDevMode;
+    int paperPresetIdx = st.paperPresetIdx;
+    PrintUtils::PrintOrientationMode orientMode = st.orientation;
+    PrintUtils::PrintScaleMode scaleMode = st.scaleMode;
+    PrintUtils::PrintMarginMode marginMode = st.marginMode;
+    PrintUtils::PrintColorMode colorMode = st.colorMode;
+    std::vector<uint32_t> schedule = m_printPreviewController.BuildFinalSchedule();
+
+    if (schedule.empty() || printerName.empty()) {
+        Render();
+        return;
+    }
+
+    auto doc = pTab->document.GetDoc();
+    auto sizesData = pTab->document.GetSizesData();
+    uint32_t totalPages = pTab->document.GetPageCount();
+    std::vector<uint8_t> pageRotations = pTab->pageRotations;
+    std::vector<bool> type3Pages(totalPages, false);
+    if (pTab->parser) {
+        for (uint32_t p = 0; p < totalPages; ++p) {
+            type3Pages[p] = pTab->parser->PageHasType3Fonts(p);
+        }
+    }
+
+    uint64_t sessionId = 0;
+    if (!m_printSession.TryBeginSpooling(docName, sessionId)) {
+        ShowToast(L"Print job already in progress (Esc to cancel)");
+        Render();
+        return;
+    }
+
+    ClosePrintPreview();
+    Render();
 
     if (m_printThread.joinable()) {
         m_printThread.join();
     }
 
     m_cancelPrint = false;
+    ShowToast(L"Preparing print job for \"" + docName + L"\"...");
+    Render();
+
+    m_printThread = std::thread([
+        this, sessionId, docName, printerName, customDevMode, paperPresetIdx,
+        orientMode, scaleMode, marginMode, colorMode, schedule, doc, sizesData,
+        pageRotations, type3Pages
+    ]() mutable {
+        HRESULT hrCo = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+
+        auto getPageSafe = [&doc, &sizesData](uint32_t pageIndex) -> winrt::Windows::Data::Pdf::PdfPage {
+            if (sizesData) {
+                std::lock_guard<std::mutex> docLock(sizesData->docMutex);
+                return doc.GetPage(pageIndex);
+            }
+            return doc.GetPage(pageIndex);
+        };
+
+        auto mergeDevMode = [&printerName](std::vector<BYTE>& dmBuf, short desiredOrient, short paperCode, bool applyOrient) {
+            if (dmBuf.size() < sizeof(DEVMODEW)) return;
+            auto* pDm = reinterpret_cast<DEVMODEW*>(dmBuf.data());
+            if (paperCode != 0) {
+                pDm->dmPaperSize = paperCode;
+                pDm->dmFields |= DM_PAPERSIZE;
+            }
+            if (applyOrient) {
+                pDm->dmOrientation = desiredOrient;
+                pDm->dmFields |= DM_ORIENTATION;
+            }
+            // Enforce single copy at driver level; schedule handles exact copy count and collation
+            pDm->dmCopies = 1;
+            pDm->dmFields |= DM_COPIES;
+
+            HANDLE hPrinter = nullptr;
+            if (OpenPrinterW(const_cast<LPWSTR>(printerName.c_str()), &hPrinter, nullptr) && hPrinter) {
+                DocumentPropertiesW(nullptr, hPrinter, const_cast<LPWSTR>(printerName.c_str()), pDm, pDm, DM_IN_BUFFER | DM_OUT_BUFFER);
+                ClosePrinter(hPrinter);
+            }
+            pDm->dmCopies = 1;
+            pDm->dmFields |= DM_COPIES;
+        };
+
+        const auto& presets = PrintUtils::GetPaperPresets();
+        int pIdx = std::clamp(paperPresetIdx, 0, static_cast<int>(presets.size()) - 1);
+        short paperCode = presets[pIdx].dmPaperCode;
+
+        bool autoPerPageOrient = (orientMode == PrintUtils::PrintOrientationMode::Auto);
+        short firstOrient = (orientMode == PrintUtils::PrintOrientationMode::Landscape) ? DMORIENT_LANDSCAPE : DMORIENT_PORTRAIT;
+        if (autoPerPageOrient && !schedule.empty()) {
+            try {
+                auto firstPage = getPageSafe(schedule[0]);
+                if (firstPage) {
+                    auto sz = firstPage.Size();
+                    uint8_t rotTurns = (schedule[0] < pageRotations.size()) ? (pageRotations[schedule[0]] & 3u) : 0u;
+                    D2D1_SIZE_F effSize = RotationUtils::GetRotatedSize(D2D1::SizeF(sz.Width, sz.Height), rotTurns);
+                    firstOrient = PrintUtils::DetectOrientation(effSize);
+                }
+            } catch (...) {}
+        }
+
+        std::vector<BYTE> dmBuf;
+        HANDLE hPrinter = nullptr;
+        if (OpenPrinterW(const_cast<LPWSTR>(printerName.c_str()), &hPrinter, nullptr) && hPrinter) {
+            LONG dmSize = DocumentPropertiesW(nullptr, hPrinter, const_cast<LPWSTR>(printerName.c_str()), nullptr, nullptr, 0);
+            if (dmSize >= static_cast<LONG>(sizeof(DEVMODEW))) {
+                dmBuf.resize(static_cast<size_t>(dmSize), 0);
+                if (customDevMode.size() == dmBuf.size()) {
+                    std::memcpy(dmBuf.data(), customDevMode.data(), dmBuf.size());
+                } else {
+                    if (DocumentPropertiesW(nullptr, hPrinter, const_cast<LPWSTR>(printerName.c_str()),
+                        reinterpret_cast<DEVMODEW*>(dmBuf.data()), nullptr, DM_OUT_BUFFER) < 0) {
+                        dmBuf.clear();
+                    }
+                }
+            }
+            ClosePrinter(hPrinter);
+        }
+
+        if (!dmBuf.empty()) {
+            mergeDevMode(dmBuf, firstOrient, paperCode, true);
+        }
+
+        HDC hdc = CreateDCW(
+            L"WINSPOOL",
+            printerName.c_str(),
+            nullptr,
+            dmBuf.empty() ? nullptr : reinterpret_cast<const DEVMODEW*>(dmBuf.data())
+        );
+
+        if (!hdc) {
+            PostPrintStatusToast(L"Failed to open printer \"" + printerName + L"\"");
+            doc = nullptr;
+            sizesData = nullptr;
+            if (SUCCEEDED(hrCo)) CoUninitialize();
+            m_printSession.OnSpoolFinished(sessionId);
+            return;
+        }
+
+        short currentDcOrient = firstOrient;
+        DOCINFOW di = {};
+        di.cbSize = sizeof(DOCINFOW);
+        di.lpszDocName = docName.c_str();
+
+        if (StartDocW(hdc, &di) > 0) {
+            bool aborted = false;
+            size_t totalScheduled = schedule.size();
+
+            for (size_t idx = 0; idx < totalScheduled; ++idx) {
+                if (m_cancelPrint) {
+                    aborted = true;
+                    break;
+                }
+                uint32_t pageIndex = schedule[idx];
+                wchar_t progBuf[256];
+                swprintf_s(progBuf, L"Printing \"%s\" (%zu / %zu)... (Esc to cancel)",
+                    docName.c_str(), idx + 1, totalScheduled);
+                PostPrintStatusToast(progBuf);
+
+                winrt::Windows::Data::Pdf::PdfPage page{ nullptr };
+                D2D1_SIZE_F pSize = D2D1::SizeF(0.0f, 0.0f);
+                uint8_t rotTurns = (pageIndex < pageRotations.size()) ? (pageRotations[pageIndex] & 3u) : 0u;
+                try {
+                    page = getPageSafe(pageIndex);
+                    if (page) {
+                        auto sz = page.Size();
+                        pSize = D2D1::SizeF(sz.Width, sz.Height);
+                    }
+                } catch (const winrt::hresult_error& ex) {
+                    OutputDebugStringW((L"[LightPDF] Print page load failed: " + std::wstring(ex.message()) + L"\n").c_str());
+                } catch (...) {
+                    OutputDebugStringW(L"[LightPDF] Print page load unknown error\n");
+                }
+
+                // Switch paper orientation BEFORE StartPage for mixed-orientation documents
+                if (autoPerPageOrient && !dmBuf.empty() && page && pSize.width > 0.0f && pSize.height > 0.0f) {
+                    D2D1_SIZE_F effSize = RotationUtils::GetRotatedSize(pSize, rotTurns);
+                    short desiredOrient = PrintUtils::DetectOrientation(effSize);
+                    if (desiredOrient != currentDcOrient) {
+                        mergeDevMode(dmBuf, desiredOrient, paperCode, true);
+                        ResetDCW(hdc, reinterpret_cast<const DEVMODEW*>(dmBuf.data()));
+                        currentDcOrient = desiredOrient;
+                    }
+                }
+
+                if (StartPage(hdc) > 0) {
+                    try {
+                        if (page) {
+                            bool hasType3 = (pageIndex < type3Pages.size()) ? type3Pages[pageIndex] : false;
+                            m_renderer.PrintPageToHdc(page, hdc, pSize, hasType3, rotTurns, autoPerPageOrient, scaleMode, marginMode, colorMode);
+                        }
+                    } catch (const winrt::hresult_error& ex) {
+                        OutputDebugStringW((L"[LightPDF] Print page render failed: " + std::wstring(ex.message()) + L"\n").c_str());
+                    } catch (const std::exception& ex) {
+                        OutputDebugStringA(("[LightPDF] Print page render std::exception: " + std::string(ex.what()) + "\n").c_str());
+                    } catch (...) {
+                        OutputDebugStringW(L"[LightPDF] Print page render unknown error\n");
+                    }
+                    EndPage(hdc);
+                }
+            }
+
+            if (aborted) {
+                AbortDoc(hdc);
+                PostPrintStatusToast(L"Cancelled printing \"" + docName + L"\"");
+            } else {
+                EndDoc(hdc);
+                PostPrintStatusToast(L"Sent \"" + docName + L"\" to printer");
+            }
+        } else {
+            PostPrintStatusToast(L"Failed to start print job for \"" + docName + L"\"");
+        }
+
+        DeleteDC(hdc);
+        doc = nullptr;
+        sizesData = nullptr;
+        if (SUCCEEDED(hrCo)) {
+            CoUninitialize();
+        }
+        m_printSession.OnSpoolFinished(sessionId);
+    });
+}
+
+void AppWindow::PromptSystemPrint() {
+    auto phase = m_printSession.GetPhase();
+    if (phase == PrintUtils::PrintSessionPhase::DialogOpen) {
+        HWND hPopup = GetLastActivePopup(m_hwnd);
+        if (hPopup && hPopup != m_hwnd && IsWindow(hPopup)) {
+            SetForegroundWindow(hPopup);
+        }
+        return;
+    }
+    if (phase == PrintUtils::PrintSessionPhase::Spooling) {
+        ShowToast(L"Print job already in progress (Esc to cancel)");
+        Render();
+        return;
+    }
+
+    auto* pTab = GetActiveTab();
+    if (!pTab || !pTab->document.IsLoaded() || pTab->document.GetPageCount() == 0) {
+        return;
+    }
+
     HWND hwnd = m_hwnd;
     uint32_t currentPage = pTab->currentPage;
     uint32_t totalPages = pTab->document.GetPageCount();
     std::wstring docName = pTab->document.GetFileName();
     auto doc = pTab->document.GetDoc();
+    auto sizesData = pTab->document.GetSizesData();
     D2D1_SIZE_F currentPageSize = pTab->GetEffectivePageSize(currentPage);
     std::vector<uint8_t> pageRotations = pTab->pageRotations;
 
@@ -2639,16 +3387,33 @@ void AppWindow::PromptPrint() {
         }
     }
 
-    m_printThread = std::thread([this, hwnd, currentPage, totalPages, docName, doc, type3Pages, currentPageSize, pageRotations]() {
+    uint64_t sessionId = 0;
+    if (!m_printSession.TryBeginDialog(docName, sessionId)) {
+        return;
+    }
+
+    if (m_printThread.joinable()) {
+        m_printThread.join();
+    }
+
+    m_cancelPrint = false;
+    ShowToast(L"Preparing Print dialog for \"" + docName + L"\"...");
+    Render();
+
+    // Disable owner window on UI thread BEFORE starting worker so user cannot switch tabs
+    // while PD_RETURNDEFAULT or the cross-thread PrintDlgExW dialog is active.
+    EnableWindow(hwnd, FALSE);
+
+    m_printThread = std::thread([this, hwnd, sessionId, currentPage, totalPages, docName, doc, sizesData, type3Pages, currentPageSize, pageRotations]() mutable {
         HRESULT hrCo = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
 
         HGLOBAL hDevMode = nullptr;
         HGLOBAL hDevNames = nullptr;
+        short initialDocOrient = PrintUtils::DetectOrientation(currentPageSize);
+        bool appliedInitialOrient = false;
+        std::wstring initialDevName;
 
-        PRINTDLGEXW pdInit = {};
-        pdInit.lStructSize = sizeof(PRINTDLGEXW);
-        pdInit.hwndOwner = hwnd;
-        pdInit.Flags = PD_RETURNDEFAULT;
+        PRINTDLGEXW pdInit = PrintUtils::MakeDefaultPrinterQuery(hwnd);
         if (SUCCEEDED(PrintDlgExW(&pdInit))) {
             hDevMode = pdInit.hDevMode;
             hDevNames = pdInit.hDevNames;
@@ -2658,12 +3423,8 @@ void AppWindow::PromptPrint() {
             }
 
             if (hDevMode) {
-                auto* pDevMode = static_cast<DEVMODEW*>(GlobalLock(hDevMode));
-                if (pDevMode) {
-                    pDevMode->dmOrientation = PrintUtils::DetectOrientation(currentPageSize);
-                    pDevMode->dmFields |= DM_ORIENTATION;
-                    GlobalUnlock(hDevMode);
-                }
+                initialDevName = ExtractPrinterDeviceName(hDevNames);
+                appliedInitialOrient = ApplyDevModeSettings(hDevMode, initialDevName, initialDocOrient, true, false);
             }
         }
 
@@ -2676,6 +3437,8 @@ void AppWindow::PromptPrint() {
         pdex.hwndOwner = hwnd;
         pdex.hDevMode = hDevMode;
         pdex.hDevNames = hDevNames;
+        hDevMode = nullptr;
+        hDevNames = nullptr;
         pdex.hDC = nullptr;
         pdex.Flags = PD_ALLPAGES | PD_RETURNDC | PD_NOSELECTION | PD_COLLATE;
         pdex.Flags2 = 0;
@@ -2689,90 +3452,197 @@ void AppWindow::PromptPrint() {
         pdex.nStartPage = START_PAGE_GENERAL;
 
         HRESULT hr = PrintDlgExW(&pdex);
-        if (SUCCEEDED(hr) && pdex.dwResultAction == PD_RESULT_PRINT && pdex.hDC && !m_cancelPrint) {
-            DWORD dlgCopies = pdex.nCopies;
-            short devModeCopies = 1;
-            DWORD devModeFields = 0;
+        bool confirmed = SUCCEEDED(hr) && pdex.dwResultAction == PD_RESULT_PRINT && pdex.hDC && !m_cancelPrint;
+
+        if (!confirmed) {
+            if (pdex.hDC) {
+                DeleteDC(pdex.hDC);
+                pdex.hDC = nullptr;
+            }
+            if (pdex.hDevMode) {
+                GlobalFree(pdex.hDevMode);
+                pdex.hDevMode = nullptr;
+            }
+            if (pdex.hDevNames) {
+                GlobalFree(pdex.hDevNames);
+                pdex.hDevNames = nullptr;
+            }
+            doc = nullptr;
+            sizesData = nullptr;
+            if (SUCCEEDED(hrCo)) {
+                CoUninitialize();
+            }
+            // Transition session to Idle BEFORE re-enabling the owner window so an immediate
+            // Print request on another tab can never see stale DialogOpen state.
+            m_printSession.OnDialogCanceled(sessionId);
+            if (hwnd && IsWindow(hwnd)) {
+                PostMessageW(hwnd, WM_APP_PRINT_DIALOG_DONE, 0, 0);
+            }
+            return;
+        }
+
+        // Confirmed: unlock UI immediately while rendering and spooling in the background
+        m_printSession.OnDialogConfirmed(sessionId);
+        if (hwnd && IsWindow(hwnd)) {
+            PostMessageW(hwnd, WM_APP_PRINT_DIALOG_DONE, 0, 0);
+        }
+
+        DWORD dlgCopies = pdex.nCopies;
+        short devModeCopies = 1;
+        DWORD devModeFields = 0;
+        short returnedOrient = initialDocOrient;
+        std::wstring finalDevName = ExtractPrinterDeviceName(pdex.hDevNames);
+
+        if (pdex.hDevMode) {
+            auto* pDevMode = static_cast<DEVMODEW*>(GlobalLock(pdex.hDevMode));
+            if (pDevMode) {
+                devModeCopies = pDevMode->dmCopies;
+                devModeFields = pDevMode->dmFields;
+                if ((devModeFields & DM_ORIENTATION) != 0) {
+                    returnedOrient = pDevMode->dmOrientation;
+                }
+                GlobalUnlock(pdex.hDevMode);
+            }
+        }
+
+        bool samePrinter = !initialDevName.empty() && !finalDevName.empty() &&
+                           (_wcsicmp(initialDevName.c_str(), finalDevName.c_str()) == 0);
+        bool autoPerPageOrient = PrintUtils::ShouldAutoOrientPerPage(
+            appliedInitialOrient, samePrinter, initialDocOrient, returnedOrient, devModeFields
+        );
+
+        DWORD copies = PrintUtils::ResolveCopyCount(dlgCopies, devModeCopies, devModeFields);
+        bool collate = (pdex.Flags & PD_COLLATE) != 0;
+
+        std::vector<uint32_t> pagesToPrint;
+        if (pdex.Flags & PD_CURRENTPAGE) {
+            pagesToPrint.push_back(currentPage);
+        } else if (pdex.Flags & PD_PAGENUMS) {
+            for (DWORD r = 0; r < pdex.nPageRanges; ++r) {
+                DWORD start = pdex.lpPageRanges[r].nFromPage;
+                DWORD end = pdex.lpPageRanges[r].nToPage;
+                if (start > end) std::swap(start, end);
+                if (start < 1) start = 1;
+                if (end > totalPages) end = totalPages;
+                for (DWORD p = start; p <= end; ++p) {
+                    pagesToPrint.push_back(p - 1);
+                }
+            }
+        } else {
+            for (uint32_t p = 0; p < totalPages; ++p) {
+                pagesToPrint.push_back(p);
+            }
+        }
+
+        auto getPageSafe = [&doc, &sizesData](uint32_t pageIndex) -> winrt::Windows::Data::Pdf::PdfPage {
+            if (sizesData) {
+                std::lock_guard<std::mutex> docLock(sizesData->docMutex);
+                return doc.GetPage(pageIndex);
+            }
+            return doc.GetPage(pageIndex);
+        };
+
+        if (!pagesToPrint.empty() && !m_cancelPrint) {
+            std::vector<uint32_t> schedule = PrintUtils::BuildPrintPageSchedule(pagesToPrint, copies, collate);
+            short currentDcOrient = returnedOrient;
 
             if (pdex.hDevMode) {
-                auto* pDevMode = static_cast<DEVMODEW*>(GlobalLock(pdex.hDevMode));
-                if (pDevMode) {
-                    devModeCopies = pDevMode->dmCopies;
-                    devModeFields = pDevMode->dmFields;
+                short firstOrient = returnedOrient;
+                bool applyFirstOrient = false;
+                if (autoPerPageOrient && !schedule.empty()) {
+                    try {
+                        auto firstPage = getPageSafe(schedule[0]);
+                        if (firstPage) {
+                            auto sz = firstPage.Size();
+                            uint8_t rotTurns = (schedule[0] < pageRotations.size()) ? (pageRotations[schedule[0]] & 3u) : 0u;
+                            D2D1_SIZE_F effSize = RotationUtils::GetRotatedSize(D2D1::SizeF(sz.Width, sz.Height), rotTurns);
+                            firstOrient = PrintUtils::DetectOrientation(effSize);
+                            applyFirstOrient = true;
+                        }
+                    } catch (...) {}
+                }
 
-                    // Prevent printer driver / hardware spooler multiplication
-                    pDevMode->dmCopies = 1;
-                    pDevMode->dmFields |= DM_COPIES;
+                ApplyDevModeSettings(pdex.hDevMode, finalDevName, firstOrient, applyFirstOrient, true);
+                if (auto* pDevMode = static_cast<DEVMODEW*>(GlobalLock(pdex.hDevMode))) {
                     ResetDCW(pdex.hDC, pDevMode);
-
                     GlobalUnlock(pdex.hDevMode);
                 }
+                if (applyFirstOrient) {
+                    currentDcOrient = firstOrient;
+                }
             }
 
-            DWORD copies = PrintUtils::ResolveCopyCount(dlgCopies, devModeCopies, devModeFields);
-            bool collate = (pdex.Flags & PD_COLLATE) != 0;
+            DOCINFOW di = {};
+            di.cbSize = sizeof(DOCINFOW);
+            di.lpszDocName = docName.c_str();
 
-            std::vector<uint32_t> pagesToPrint;
+            if (StartDocW(pdex.hDC, &di) > 0) {
+                bool aborted = false;
+                size_t totalScheduled = schedule.size();
 
-            if (pdex.Flags & PD_CURRENTPAGE) {
-                pagesToPrint.push_back(currentPage);
-            } else if (pdex.Flags & PD_PAGENUMS) {
-                for (DWORD r = 0; r < pdex.nPageRanges; ++r) {
-                    DWORD start = pdex.lpPageRanges[r].nFromPage;
-                    DWORD end = pdex.lpPageRanges[r].nToPage;
-                    if (start > end) std::swap(start, end);
-                    if (start < 1) start = 1;
-                    if (end > totalPages) end = totalPages;
-                    for (DWORD p = start; p <= end; ++p) {
-                        pagesToPrint.push_back(p - 1);
+                for (size_t idx = 0; idx < totalScheduled; ++idx) {
+                    if (m_cancelPrint) {
+                        aborted = true;
+                        break;
                     }
-                }
-            } else {
-                for (uint32_t p = 0; p < totalPages; ++p) {
-                    pagesToPrint.push_back(p);
-                }
-            }
+                    uint32_t pageIndex = schedule[idx];
+                    wchar_t progBuf[256];
+                    swprintf_s(progBuf, L"Printing \"%s\" (%zu / %zu)... (Esc to cancel)",
+                        docName.c_str(), idx + 1, totalScheduled);
+                    PostPrintStatusToast(progBuf);
 
-            if (!pagesToPrint.empty() && !m_cancelPrint) {
-                DOCINFOW di = {};
-                di.cbSize = sizeof(DOCINFOW);
-                di.lpszDocName = docName.c_str();
-
-                if (StartDocW(pdex.hDC, &di) > 0) {
-                    std::vector<uint32_t> schedule = PrintUtils::BuildPrintPageSchedule(pagesToPrint, copies, collate);
-                    bool aborted = false;
-
-                    for (uint32_t pageIndex : schedule) {
-                        if (m_cancelPrint) {
-                            aborted = true;
-                            break;
+                    winrt::Windows::Data::Pdf::PdfPage page{ nullptr };
+                    D2D1_SIZE_F pSize = D2D1::SizeF(0.0f, 0.0f);
+                    uint8_t rotTurns = (pageIndex < pageRotations.size()) ? (pageRotations[pageIndex] & 3u) : 0u;
+                    try {
+                        page = getPageSafe(pageIndex);
+                        if (page) {
+                            auto sz = page.Size();
+                            pSize = D2D1::SizeF(sz.Width, sz.Height);
                         }
-                        if (StartPage(pdex.hDC) > 0) {
-                            try {
-                                auto page = doc.GetPage(pageIndex);
-                                if (page) {
-                                    auto sz = page.Size();
-                                    D2D1_SIZE_F pSize = D2D1::SizeF(sz.Width, sz.Height);
-                                    bool hasType3 = (pageIndex < type3Pages.size()) ? type3Pages[pageIndex] : false;
-                                    uint8_t rotTurns = (pageIndex < pageRotations.size()) ? (pageRotations[pageIndex] & 3u) : 0u;
-                                    m_renderer.PrintPageToHdc(page, pdex.hDC, pSize, hasType3, rotTurns);
-                                }
-                            } catch (const winrt::hresult_error& ex) {
-                                OutputDebugStringW((L"[LightPDF] Print page render failed: " + std::wstring(ex.message()) + L"\n").c_str());
-                            } catch (const std::exception& ex) {
-                                OutputDebugStringA(("[LightPDF] Print page render std::exception: " + std::string(ex.what()) + "\n").c_str());
-                            } catch (...) {
-                                OutputDebugStringW(L"[LightPDF] Print page render unknown error\n");
+                    } catch (const winrt::hresult_error& ex) {
+                        OutputDebugStringW((L"[LightPDF] Print page load failed: " + std::wstring(ex.message()) + L"\n").c_str());
+                    } catch (...) {
+                        OutputDebugStringW(L"[LightPDF] Print page load unknown error\n");
+                    }
+
+                    // Switch paper orientation BEFORE StartPage for mixed-orientation documents
+                    if (autoPerPageOrient && pdex.hDevMode && page && pSize.width > 0.0f && pSize.height > 0.0f) {
+                        D2D1_SIZE_F effSize = RotationUtils::GetRotatedSize(pSize, rotTurns);
+                        short desiredOrient = PrintUtils::DetectOrientation(effSize);
+                        if (desiredOrient != currentDcOrient) {
+                            ApplyDevModeSettings(pdex.hDevMode, finalDevName, desiredOrient, true, true);
+                            if (auto* pDevMode = static_cast<DEVMODEW*>(GlobalLock(pdex.hDevMode))) {
+                                ResetDCW(pdex.hDC, pDevMode);
+                                GlobalUnlock(pdex.hDevMode);
                             }
-                            EndPage(pdex.hDC);
+                            currentDcOrient = desiredOrient;
                         }
                     }
 
-                    if (aborted) {
-                        AbortDoc(pdex.hDC);
-                    } else {
-                        EndDoc(pdex.hDC);
+                    if (StartPage(pdex.hDC) > 0) {
+                        try {
+                            if (page) {
+                                bool hasType3 = (pageIndex < type3Pages.size()) ? type3Pages[pageIndex] : false;
+                                m_renderer.PrintPageToHdc(page, pdex.hDC, pSize, hasType3, rotTurns, autoPerPageOrient);
+                            }
+                        } catch (const winrt::hresult_error& ex) {
+                            OutputDebugStringW((L"[LightPDF] Print page render failed: " + std::wstring(ex.message()) + L"\n").c_str());
+                        } catch (const std::exception& ex) {
+                            OutputDebugStringA(("[LightPDF] Print page render std::exception: " + std::string(ex.what()) + "\n").c_str());
+                        } catch (...) {
+                            OutputDebugStringW(L"[LightPDF] Print page render unknown error\n");
+                        }
+                        EndPage(pdex.hDC);
                     }
+                }
+
+                if (aborted) {
+                    AbortDoc(pdex.hDC);
+                    PostPrintStatusToast(L"Cancelled printing \"" + docName + L"\"");
+                } else {
+                    EndDoc(pdex.hDC);
+                    PostPrintStatusToast(L"Sent \"" + docName + L"\" to printer");
                 }
             }
         }
@@ -2782,20 +3652,18 @@ void AppWindow::PromptPrint() {
         }
         if (pdex.hDevMode) {
             GlobalFree(pdex.hDevMode);
-        } else if (hDevMode) {
-            GlobalFree(hDevMode);
         }
         if (pdex.hDevNames) {
             GlobalFree(pdex.hDevNames);
-        } else if (hDevNames) {
-            GlobalFree(hDevNames);
         }
+        doc = nullptr;
+        sizesData = nullptr;
 
         if (SUCCEEDED(hrCo)) {
             CoUninitialize();
         }
 
-        m_isPrinting = false;
+        m_printSession.OnSpoolFinished(sessionId);
     });
 }
 
@@ -2913,6 +3781,7 @@ bool AppWindow::DoesDocumentNeedOcr(DocumentTab* pTab) {
 bool AppWindow::ReloadOrSwitchActiveTabToFile(const std::wstring& targetPath, const std::wstring& password) {
     auto* pTab = GetActiveTab();
     if (!pTab || targetPath.empty()) return false;
+    if (m_printPreviewController.IsOpen()) ClosePrintPreview();
 
     uint32_t curPage = pTab->currentPage;
     float curZoom = pTab->zoom;
@@ -3849,9 +4718,26 @@ void AppWindow::Render() {
     AboutOverlayRenderInfo aboutInfo;
     aboutInfo.visible = m_showAbout;
     aboutInfo.hoveredId = m_aboutHoveredId;
-    aboutInfo.version = L"v2.6.0";
+    aboutInfo.version = L"v2.7.0";
     aboutInfo.gpuAdapterName = m_renderer.GetGpuAdapterName();
     aboutInfo.dpiScale = m_renderer.GetDpi() / 96.0f;
+
+    PrintPreviewRenderInfo printPreviewInfo;
+    if (m_printPreviewController.IsOpen()) {
+        printPreviewInfo.pState = &m_printPreviewController.GetState();
+        if (pTab && pTab->document.IsLoaded() && pTab->document.GetPageCount() > 0) {
+            uint32_t pvPage = m_printPreviewController.GetCurrentPreviewDocPage();
+            if (pvPage < pTab->document.GetPageCount()) {
+                printPreviewInfo.page = pTab->document.GetPage(pvPage);
+                printPreviewInfo.docIdentity = reinterpret_cast<uintptr_t>(winrt::get_abi(pTab->document.GetDoc()));
+                printPreviewInfo.pageIndex = pvPage;
+                printPreviewInfo.intrinsicPageSize = pTab->document.GetPageSize(pvPage);
+                printPreviewInfo.rotationTurns = pTab->GetPageRotation(pvPage);
+                printPreviewInfo.hasType3Font = pTab->parser ? pTab->parser->PageHasType3Fonts(pvPage) : false;
+            }
+        }
+    }
+    const PrintPreviewRenderInfo* pPrintPreview = m_printPreviewController.IsOpen() ? &printPreviewInfo : nullptr;
 
     if (pTab && pTab->document.IsLoaded() && pTab->document.GetPageCount() > 0) {
         std::wstring modeStr = L"";
@@ -3942,7 +4828,8 @@ void AppWindow::Render() {
                 &pwdInfo,
                 &linkHover,
                 &optInfo,
-                &aboutInfo
+                &aboutInfo,
+                pPrintPreview
             );
             return;
         }
@@ -3981,7 +4868,8 @@ void AppWindow::Render() {
                 &linkHover,
                 &optInfo,
                 &aboutInfo,
-                pTab->GetPageRotation(pTab->currentPage)
+                pTab->GetPageRotation(pTab->currentPage),
+                pPrintPreview
             );
             return;
         }
@@ -4006,7 +4894,8 @@ void AppWindow::Render() {
         &pwdInfo,
         &linkHover,
         &optInfo,
-        &aboutInfo
+        &aboutInfo,
+        pPrintPreview
     );
 }
 
@@ -4460,7 +5349,7 @@ void AppWindow::ToggleAboutOverlay() {
 
 std::wstring AppWindow::BuildSystemDiagnosticsString() {
     std::wstring diag = L"--- LightPDF System Diagnostics ---\r\n";
-    diag += L"Application: LightPDF v2.6.0 (x64 Release)\r\n";
+    diag += L"Application: LightPDF v2.7.0 (x64 Release)\r\n";
     diag += L"Architecture: C++20 / Direct2D 1.1 / Direct3D 11\r\n";
     diag += L"Security: CFG (Guarded), CET Shadow Stack, DEP, ASLR\r\n";
 
@@ -4999,6 +5888,28 @@ void AppWindow::ClearHoveredLink() {
     m_hoveredLink = PdfLink{};
 }
 
+void AppWindow::ReleaseMouseInteractionState(bool releaseCapture) {
+    m_isLinkMouseDown = false;
+    m_isPanning = false;
+    m_isDraggingScrollbar = false;
+
+    for (size_t i = 0; i < m_tabController.GetTabCount(); ++i) {
+        DocumentTab* tab = m_tabController.GetTab(i);
+        if (tab && tab->selection.isDragging) {
+            tab->selection.isDragging = false;
+            if (!tab->selection.HasSelection()) {
+                tab->selection.active = false;
+            }
+        }
+    }
+
+    if (releaseCapture && m_hwnd && GetCapture() == m_hwnd) {
+        ReleaseCapture();
+    }
+
+    SetCursor((m_toolMode == ToolMode::Hand) ? m_cursorHand : m_cursorArrow);
+}
+
 void AppWindow::ActivatePdfLink(const PdfLink& link) {
     if (link.type == PdfLinkType::ExternalUri) {
         if (!PdfParser::IsSafeExternalUri(link.uri)) {
@@ -5014,6 +5925,7 @@ void AppWindow::ActivatePdfLink(const PdfLink& link) {
         if (!pTab || !pTab->document.IsLoaded()) return;
         uint32_t count = pTab->document.GetPageCount();
         if (link.targetPage < count) {
+            ClearHoveredLink();
             PushNavHistory(pTab);
             pTab->navForwardStack.clear();
             GoToPage(link.targetPage);
@@ -5129,6 +6041,15 @@ void AppWindow::Deselect() {
 }
 
 void AppWindow::HandleContextMenu(POINT ptScreen) {
+    if (m_printPreviewController.IsOpen()) {
+        auto& st = m_printPreviewController.GetMutableState();
+        if (st.openDropdown != PrintPreviewDropdown::None) {
+            st.openDropdown = PrintPreviewDropdown::None;
+            st.hoveredDropdownIdx = -1;
+            Render();
+        }
+        return;
+    }
     if (m_showPasswordOverlay || m_isFullscreen) {
         return;
     }
