@@ -24,6 +24,7 @@
 
 #include "common_utils.hpp"
 #include "print_preview_controller.hpp"
+#include "bookmark_controller.hpp"
 
 using Microsoft::WRL::ComPtr;
 
@@ -471,7 +472,7 @@ enum AboutHitId {
 struct AboutOverlayRenderInfo {
     bool visible = false;                       ///< Modal visibility flag
     int hoveredId = 0;                          ///< Currently hovered AboutHitId button
-    std::wstring version = L"v2.8.0";           ///< Application version string
+    std::wstring version = L"v2.9.0";           ///< Application version string
     std::wstring gpuAdapterName;                ///< Detected GPU adapter description
     float dpiScale = 1.0f;                      ///< Active monitor DPI scale
 };
@@ -535,6 +536,7 @@ public:
      * @param pOptionsOverlay Optional options and preferences overlay descriptor.
      * @param pAboutOverlay Optional About LightPDF modal overlay descriptor.
      * @param pPrintPreview Optional interactive Print Preview modal overlay descriptor.
+     * @param pBookmarkPane Optional non-modal left Bookmarks overlay drawer descriptor.
      */
     void RenderBlank(
         const std::wstring& message,
@@ -554,7 +556,8 @@ public:
         const LinkHoverRenderInfo* pLinkHover = nullptr,
         const OptionsOverlayRenderInfo* pOptionsOverlay = nullptr,
         const AboutOverlayRenderInfo* pAboutOverlay = nullptr,
-        const PrintPreviewRenderInfo* pPrintPreview = nullptr
+        const PrintPreviewRenderInfo* pPrintPreview = nullptr,
+        const BookmarkPaneRenderInfo* pBookmarkPane = nullptr
     );
 
     /**
@@ -589,6 +592,7 @@ public:
      * @param pAboutOverlay Optional About LightPDF modal overlay descriptor.
      * @param rotationTurns Clockwise quarter-turn viewer rotation (0..3).
      * @param pPrintPreview Optional interactive Print Preview modal overlay descriptor.
+     * @param pBookmarkPane Optional non-modal left Bookmarks overlay drawer descriptor.
      */
     void RenderPage(
         winrt::Windows::Data::Pdf::PdfPage page,
@@ -620,7 +624,8 @@ public:
         const OptionsOverlayRenderInfo* pOptionsOverlay = nullptr,
         const AboutOverlayRenderInfo* pAboutOverlay = nullptr,
         uint8_t rotationTurns = 0,
-        const PrintPreviewRenderInfo* pPrintPreview = nullptr
+        const PrintPreviewRenderInfo* pPrintPreview = nullptr,
+        const BookmarkPaneRenderInfo* pBookmarkPane = nullptr
     );
 
     /**
@@ -651,6 +656,7 @@ public:
      * @param pOptionsOverlay Optional options and preferences overlay descriptor.
      * @param pAboutOverlay Optional About LightPDF modal overlay descriptor.
      * @param pPrintPreview Optional interactive Print Preview modal overlay descriptor.
+     * @param pBookmarkPane Optional non-modal left Bookmarks overlay drawer descriptor.
      */
     void RenderContinuous(
         const std::vector<ContinuousPageInfo>& visiblePages,
@@ -678,7 +684,8 @@ public:
         const LinkHoverRenderInfo* pLinkHover = nullptr,
         const OptionsOverlayRenderInfo* pOptionsOverlay = nullptr,
         const AboutOverlayRenderInfo* pAboutOverlay = nullptr,
-        const PrintPreviewRenderInfo* pPrintPreview = nullptr
+        const PrintPreviewRenderInfo* pPrintPreview = nullptr,
+        const BookmarkPaneRenderInfo* pBookmarkPane = nullptr
     );
 
     /// @brief Sets the active page color filter theme (Original, Night, Sepia).
@@ -814,6 +821,24 @@ public:
     void InvalidatePageCache() {
         std::lock_guard<std::mutex> lock(m_renderMutex);
         m_continuousPageCache.clear();
+        m_thumbnailCache.clear();
+    }
+
+    /**
+     * @brief Returns true if a thumbnail bitmap for the given document and page is cached on the GPU.
+     * @param docIdentity Unique pointer identity of the WinRT PDF document.
+     * @param pageIndex 0-based PDF page index.
+     * @return true if cached in m_thumbnailCache.
+     */
+    bool HasCachedThumbnail(uintptr_t docIdentity, uint32_t pageIndex) const;
+
+    /**
+     * @brief Releases all cached GPU thumbnail bitmaps immediately to free VRAM.
+     */
+    void ClearThumbnailCache() {
+        std::lock_guard<std::mutex> lock(m_renderMutex);
+        m_thumbnailCache.clear();
+        m_thumbnailCacheClock = 0;
     }
 
 private:
@@ -848,12 +873,17 @@ private:
         const LinkHoverRenderInfo* pLinkHover = nullptr,
         const OptionsOverlayRenderInfo* pOptionsOverlay = nullptr,
         const AboutOverlayRenderInfo* pAboutOverlay = nullptr,
-        const PrintPreviewRenderInfo* pPrintPreview = nullptr
+        const PrintPreviewRenderInfo* pPrintPreview = nullptr,
+        const BookmarkPaneRenderInfo* pBookmarkPane = nullptr
     );
 
+    /// @brief Draws the non-modal left Bookmarks overlay drawer.
+    void DrawBookmarkPane(const BookmarkPaneRenderInfo& bookmarkInfo);
+
     /// @brief Draws the floating bottom-left URL preview pill when hovering over an interactive hyperlink.
-    void DrawLinkPreviewPill(const LinkHoverRenderInfo& linkHover);
+    void DrawLinkPreviewPill(const LinkHoverRenderInfo& linkHover, float leftMarginDip = 16.0f);
     void EnsurePrintPreviewBitmapLocked(const PrintPreviewRenderInfo* pPrintPreview);
+    void EnsureThumbnailBitmapLocked(const BookmarkPaneRenderInfo* pBookmarkPane);
     void DrawPrintPreviewOverlay(const PrintPreviewRenderInfo& previewInfo);
 
     HWND m_hwnd = nullptr;
@@ -1035,6 +1065,20 @@ private:
     D2D1_RECT_F m_printPreviewDropdownRect = {};
     D2D1_RECT_F m_printPreviewAreaRect = {};
 
+    /// @brief Cached GPU thumbnail entry for the unified Navigation drawer Thumbnails tab.
+    struct ThumbnailBitmapCache {
+        uintptr_t docIdentity = 0;
+        uint32_t pageIndex = 0;
+        UINT32 pixelW = 0;
+        UINT32 pixelH = 0;
+        uint64_t lastUsedTime = 0;
+        ComPtr<ID2D1Bitmap1> bitmap;
+    };
+
+    static constexpr size_t MAX_THUMBNAIL_CACHED_PAGES = 32;
+    std::vector<ThumbnailBitmapCache> m_thumbnailCache;
+    uint64_t m_thumbnailCacheClock = 0;
+
     // Mutex for thread-safe rendering between UI and background print worker
-    std::mutex m_renderMutex;
+    mutable std::mutex m_renderMutex;
 };

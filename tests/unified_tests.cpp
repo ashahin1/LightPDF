@@ -2537,3 +2537,397 @@ TEST_CASE("Print Preview: Page Range Parser, Controller Reactivity, and Spool Tr
         CHECK(tracker.GetPhase() == PrintUtils::PrintSessionPhase::Idle);
     }
 }
+
+static bool WriteSyntheticPdfWithOffsets(const std::wstring& path, const std::vector<std::string>& objs, uint32_t rootObjNum) {
+    std::string pdf = "%PDF-1.4\n";
+    std::vector<size_t> offsets(objs.size() + 1, 0);
+    for (size_t i = 0; i < objs.size(); ++i) {
+        offsets[i + 1] = pdf.size();
+        pdf += std::to_string(i + 1) + " 0 obj\n" + objs[i] + "\nendobj\n";
+    }
+    size_t xrefOff = pdf.size();
+    pdf += "xref\n0 " + std::to_string(objs.size() + 1) + "\n";
+    pdf += "0000000000 65535 f \n";
+    for (size_t i = 1; i <= objs.size(); ++i) {
+        char buf[32];
+        snprintf(buf, sizeof(buf), "%010zu 00000 n \n", offsets[i]);
+        pdf += buf;
+    }
+    pdf += "trailer\n<< /Size " + std::to_string(objs.size() + 1) + " /Root " + std::to_string(rootObjNum) + " 0 R >>\n";
+    pdf += "startxref\n" + std::to_string(xrefOff) + "\n%%EOF\n";
+
+    std::ofstream out(std::filesystem::path(path), std::ios::binary | std::ios::trunc);
+    if (!out) return false;
+    out.write(pdf.data(), static_cast<std::streamsize>(pdf.size()));
+    return out.good();
+}
+
+TEST_CASE("Bookmarks: Real PDF Outline Extraction (Lab2.pdf & Book.pdf)") {
+    SUBCASE("Lab2.pdf: Compact R/XYZ syntax, escaped parens, and top-down Y conversion") {
+        std::wstring path = L"tests\\PDF\\Lab2.pdf";
+        if (!std::filesystem::exists(path)) path = L"..\\tests\\PDF\\Lab2.pdf";
+        if (!std::filesystem::exists(path)) return;
+
+        PdfParser parser;
+        REQUIRE(parser.Load(path));
+        std::vector<PdfOutlineItem> items;
+        REQUIRE(parser.ExtractBookmarks(items));
+        CHECK(items.size() > 5);
+
+        bool foundLab2Escaped = false;
+        for (const auto& item : items) {
+            if (item.hasValidTarget) {
+                CHECK(item.targetPage < parser.GetPageCount());
+                // Lab2 slides are 540pt tall; /XYZ 0 540 0 must map near 0 DIP from top, not 720 DIP
+                if (item.targetTopDip >= 0.0f) {
+                    CHECK(item.targetTopDip < 20.0f);
+                }
+            }
+            if (item.title.find(L"LAB(2)") != std::wstring::npos) {
+                foundLab2Escaped = true;
+            }
+        }
+        CHECK(foundLab2Escaped);
+    }
+
+    SUBCASE("Book.pdf: Real-world flat outline extraction and invariants") {
+        std::wstring path = L"tests\\PDF\\Book.pdf";
+        if (!std::filesystem::exists(path)) path = L"..\\tests\\PDF\\Book.pdf";
+        if (!std::filesystem::exists(path)) return;
+
+        PdfParser parser;
+        REQUIRE(parser.Load(path));
+        std::vector<PdfOutlineItem> items;
+        REQUIRE(parser.ExtractBookmarks(items));
+        CHECK(items.size() >= 10);
+
+        bool foundSectionTitle = false;
+        for (size_t i = 0; i < items.size(); ++i) {
+            CHECK(!items[i].title.empty());
+            if (items[i].title.find(L"7.6") != std::wstring::npos) {
+                foundSectionTitle = true;
+            }
+            if (items[i].hasValidTarget) {
+                CHECK(items[i].targetPage < parser.GetPageCount());
+            }
+            if (items[i].parentIndex >= 0) {
+                CHECK(static_cast<size_t>(items[i].parentIndex) < i);
+                CHECK(items[static_cast<size_t>(items[i].parentIndex)].depth == items[i].depth - 1);
+            }
+        }
+        CHECK(foundSectionTitle);
+    }
+}
+
+TEST_CASE("Bookmarks: Synthetic Named Dests, Default Collapse, Indirect Titles, Cycle Guard & Encrypted PDF") {
+    std::wstring tempDir = std::filesystem::temp_directory_path().wstring();
+
+    SUBCASE("Named destinations (/Root /Dests and /Names /Dests), /Count < 0, and indirect /Title") {
+        std::wstring path = tempDir + L"lightpdf_bm_named.pdf";
+        std::vector<std::string> objs = {
+            // 1: Catalog
+            "<< /Type /Catalog /Pages 2 0 R /Outlines 5 0 R /Dests 9 0 R /Names << /Dests 10 0 R >> >>",
+            // 2: Pages
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 612 792] >>",
+            // 3: Page 0
+            "<< /Type /Page /Parent 2 0 R >>",
+            // 4: Page 1
+            "<< /Type /Page /Parent 2 0 R >>",
+            // 5: Outlines root
+            "<< /Type /Outlines /First 6 0 R /Last 8 0 R /Count 2 >>",
+            // 6: Parent item (collapsed via /Count -1, /Dest /Intro via /Root /Dests)
+            "<< /Title 11 0 R /Parent 5 0 R /First 7 0 R /Last 7 0 R /Next 8 0 R /Count -1 /Dest /Intro >>",
+            // 7: Child item (/A /GoTo /D (sec2) via /Names /Dests name tree)
+            "<< /Title (Section 2) /Parent 6 0 R /A << /S /GoTo /D (sec2) >> >>",
+            // 8: Sibling item (direct /FitH 396 -> mid-page top-down)
+            "<< /Title (Mid Page) /Parent 5 0 R /Prev 6 0 R /Dest [4 0 R /FitH 396] >>",
+            // 9: /Root /Dests dict
+            "<< /Intro [3 0 R /XYZ 0 792 0] >>",
+            // 10: /Names /Dests tree leaf
+            "<< /Names [(sec2) [4 0 R /Fit]] >>",
+            // 11: Indirect /Title string
+            "(Chapter 1 Intro)"
+        };
+        REQUIRE(WriteSyntheticPdfWithOffsets(path, objs, 1));
+
+        PdfParser parser;
+        REQUIRE(parser.Load(path));
+        std::vector<PdfOutlineItem> items;
+        REQUIRE(parser.ExtractBookmarks(items));
+        REQUIRE(items.size() == 3);
+
+        CHECK(items[0].title == L"Chapter 1 Intro");
+        CHECK(items[0].depth == 0);
+        CHECK(items[0].parentIndex == -1);
+        CHECK(items[0].hasChildren);
+        CHECK_FALSE(items[0].expanded);
+        CHECK(items[0].hasValidTarget);
+        CHECK(items[0].targetPage == 0);
+        CHECK(std::abs(items[0].targetTopDip - 0.0f) < 0.5f);
+
+        CHECK(items[1].title == L"Section 2");
+        CHECK(items[1].depth == 1);
+        CHECK(items[1].parentIndex == 0);
+        CHECK(items[1].hasValidTarget);
+        CHECK(items[1].targetPage == 1);
+
+        CHECK(items[2].title == L"Mid Page");
+        CHECK(items[2].depth == 0);
+        CHECK(items[2].hasValidTarget);
+        CHECK(items[2].targetPage == 1);
+        CHECK(std::abs(items[2].targetTopDip - ((792.0f - 396.0f) * PDF_POINT_TO_DIP)) < 0.5f);
+
+        parser.Close();
+        std::filesystem::remove(path);
+    }
+
+    SUBCASE("Malformed cyclic /Outlines terminates cleanly") {
+        std::wstring path = tempDir + L"lightpdf_bm_cycle.pdf";
+        std::vector<std::string> objs = {
+            "<< /Type /Catalog /Pages 2 0 R /Outlines 4 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+            "<< /Type /Outlines /First 5 0 R /Last 5 0 R >>",
+            "<< /Title (Loop) /Parent 4 0 R /First 5 0 R /Next 5 0 R /Dest [3 0 R /Fit] >>"
+        };
+        REQUIRE(WriteSyntheticPdfWithOffsets(path, objs, 1));
+
+        PdfParser parser;
+        REQUIRE(parser.Load(path));
+        std::vector<PdfOutlineItem> items;
+        REQUIRE(parser.ExtractBookmarks(items));
+        CHECK(items.size() == 1);
+        CHECK(items[0].title == L"Loop");
+
+        parser.Close();
+        std::filesystem::remove(path);
+    }
+
+    SUBCASE("Encrypted fixture returns false without crashing") {
+        std::wstring encPath = L"tests\\fixtures\\sample_encrypted.pdf";
+        if (!std::filesystem::exists(encPath)) encPath = L"..\\tests\\fixtures\\sample_encrypted.pdf";
+        if (!std::filesystem::exists(encPath)) return;
+
+        PdfParser parser;
+        REQUIRE(parser.Load(encPath));
+        CHECK(parser.IsEncrypted());
+        std::vector<PdfOutlineItem> items;
+        CHECK_FALSE(parser.ExtractBookmarks(items));
+        CHECK(items.empty());
+    }
+}
+
+TEST_CASE("Bookmarks: BookmarkController Visible Rows, Expand/Collapse, Scroll, HitTest & Context Menu") {
+    std::vector<BookmarkEntry> items(4);
+    items[0].title = L"Part 1";
+    items[0].depth = 0; items[0].hasChildren = true; items[0].expanded = true;
+    items[0].hasValidTarget = true; items[0].targetPage = 0;
+
+    items[1].title = L"Ch 1.1";
+    items[1].depth = 1; items[1].parentIndex = 0; items[1].hasChildren = true; items[1].expanded = false;
+    items[1].hasValidTarget = true; items[1].targetPage = 2;
+
+    items[2].title = L"Sec 1.1.1";
+    items[2].depth = 2; items[2].parentIndex = 1;
+    items[2].hasValidTarget = true; items[2].targetPage = 3;
+
+    items[3].title = L"Part 2";
+    items[3].depth = 0;
+    items[3].hasValidTarget = true; items[3].targetPage = 10;
+
+    BookmarkController ctrl;
+    CHECK_FALSE(ctrl.IsOpen());
+    ctrl.OpenToTab(BookmarkPaneTab::Contents);
+    CHECK(ctrl.IsOpen());
+    CHECK(ctrl.GetActiveTab() == BookmarkPaneTab::Contents);
+
+    ctrl.RebuildVisibleRows(items);
+    REQUIRE(ctrl.GetVisibleIndices().size() == 3); // Sec 1.1.1 hidden under collapsed Ch 1.1
+    CHECK(ctrl.GetVisibleIndices()[0] == 0);
+    CHECK(ctrl.GetVisibleIndices()[1] == 1);
+    CHECK(ctrl.GetVisibleIndices()[2] == 3);
+
+    // Expanding Ch 1.1 reveals Sec 1.1.1
+    REQUIRE(ctrl.ToggleExpand(1, items, 400.0f, 34.0f));
+    REQUIRE(ctrl.GetVisibleIndices().size() == 4);
+    CHECK(ctrl.GetVisibleIndices()[2] == 2);
+
+    // Collapsing Part 1 hides both descendants
+    REQUIRE(ctrl.ToggleExpand(0, items, 400.0f, 34.0f));
+    REQUIRE(ctrl.GetVisibleIndices().size() == 2);
+    CHECK(ctrl.GetVisibleIndices()[0] == 0);
+    CHECK(ctrl.GetVisibleIndices()[1] == 3);
+
+    // Re-expand Part 1 for active-page and hit-test checks
+    REQUIRE(ctrl.ToggleExpand(0, items, 400.0f, 34.0f));
+    CHECK(BookmarkController::FindActiveBookmarkIndex(items, 0) == 0);
+    CHECK(BookmarkController::FindActiveBookmarkIndex(items, 2) == 1);
+    CHECK(BookmarkController::FindActiveBookmarkIndex(items, 5) == 2);
+    CHECK(BookmarkController::FindActiveBookmarkIndex(items, 12) == 3);
+
+    // Hit testing geometry across 3 tabs and Contents rows
+    D2D1_RECT_F drawer = BookmarkPaneLayout::GetDrawerRect(1024.0f, 768.0f, 34.0f);
+    D2D1_RECT_F closeR = BookmarkPaneLayout::GetCloseBtnRect(drawer);
+    D2D1_RECT_F tab0R = BookmarkPaneLayout::GetTabRect(drawer, 0);
+    D2D1_RECT_F tab1R = BookmarkPaneLayout::GetTabRect(drawer, 1);
+    D2D1_RECT_F tab2R = BookmarkPaneLayout::GetTabRect(drawer, 2);
+    D2D1_RECT_F listR = BookmarkPaneLayout::GetListRect(drawer, true, false);
+    D2D1_RECT_F row1R = BookmarkPaneLayout::GetRowRect(listR, 1, 0.0f);
+
+    int hitIdx = -1;
+    CHECK(ctrl.HitTest(D2D1::Point2F(drawer.right + 50.0f, 200.0f), 1024.0f, 768.0f, 34.0f, 20, 0, hitIdx) == BM_HIT_OUTSIDE);
+    CHECK(ctrl.HitTest(D2D1::Point2F((closeR.left + closeR.right) * 0.5f, (closeR.top + closeR.bottom) * 0.5f), 1024.0f, 768.0f, 34.0f, 20, 0, hitIdx) == BM_HIT_CLOSE_BTN);
+    CHECK(ctrl.HitTest(D2D1::Point2F((tab0R.left + tab0R.right) * 0.5f, (tab0R.top + tab0R.bottom) * 0.5f), 1024.0f, 768.0f, 34.0f, 20, 0, hitIdx) == BM_HIT_TAB_THUMBNAILS);
+    CHECK(ctrl.HitTest(D2D1::Point2F((tab1R.left + tab1R.right) * 0.5f, (tab1R.top + tab1R.bottom) * 0.5f), 1024.0f, 768.0f, 34.0f, 20, 0, hitIdx) == BM_HIT_TAB_CONTENTS);
+    CHECK(ctrl.HitTest(D2D1::Point2F((tab2R.left + tab2R.right) * 0.5f, (tab2R.top + tab2R.bottom) * 0.5f), 1024.0f, 768.0f, 34.0f, 20, 0, hitIdx) == BM_HIT_TAB_SAVED);
+    CHECK(ctrl.HitTest(D2D1::Point2F(listR.left + 80.0f, (row1R.top + row1R.bottom) * 0.5f), 1024.0f, 768.0f, 34.0f, 20, 0, hitIdx) == BM_HIT_ROW);
+    CHECK(hitIdx == 1);
+
+    // Scroll clamping on short viewport
+    ctrl.Scroll(500.0f, 160.0f, 34.0f, 20, 0);
+    CHECK(ctrl.GetScrollY() > 0.0f);
+    ctrl.Scroll(-1000.0f, 160.0f, 34.0f, 20, 0);
+    CHECK(ctrl.GetScrollY() == 0.0f);
+
+    // ToggleTab semantics: Ctrl+B <-> Ctrl+Shift+B switching and closing
+    ctrl.ToggleTab(BookmarkPaneTab::Thumbnails);
+    CHECK(ctrl.IsOpen());
+    CHECK(ctrl.GetActiveTab() == BookmarkPaneTab::Thumbnails);
+    ctrl.ToggleTab(BookmarkPaneTab::Thumbnails);
+    CHECK_FALSE(ctrl.IsOpen());
+    ctrl.ToggleTab(BookmarkPaneTab::Contents);
+    CHECK(ctrl.IsOpen());
+    CHECK(ctrl.GetActiveTab() == BookmarkPaneTab::Contents);
+    ctrl.ToggleTab(BookmarkPaneTab::Contents);
+    CHECK_FALSE(ctrl.IsOpen());
+
+    // Context menu ID_CTX_BOOKMARKS, ID_CTX_THUMBNAILS & ID_CTX_ADD_BOOKMARK
+    ContextMenuData menuData;
+    menuData.isDocumentLoaded = true;
+    menuData.totalPages = 10;
+    menuData.isBookmarksOpen = false;
+    menuData.isThumbnailsOpen = false;
+    menuData.isCurrentPageBookmarked = false;
+    HMENU hClosed = ContextMenuController::CreateMenuForContext(ContextMenuContext::Canvas, menuData);
+    REQUIRE(hClosed != nullptr);
+    CHECK((GetMenuState(hClosed, ID_CTX_BOOKMARKS, MF_BYCOMMAND) & MF_CHECKED) == 0);
+    CHECK((GetMenuState(hClosed, ID_CTX_THUMBNAILS, MF_BYCOMMAND) & MF_CHECKED) == 0);
+    CHECK(GetMenuState(hClosed, ID_CTX_ADD_BOOKMARK, MF_BYCOMMAND) != 0xFFFFFFFF);
+    wchar_t addLabel[64] = {};
+    GetMenuStringW(hClosed, ID_CTX_ADD_BOOKMARK, addLabel, 64, MF_BYCOMMAND);
+    CHECK(std::wstring(addLabel) == L"Bookmark This Page");
+    DestroyMenu(hClosed);
+
+    menuData.isBookmarksOpen = true;
+    menuData.isThumbnailsOpen = true;
+    menuData.isCurrentPageBookmarked = true;
+    HMENU hOpen = ContextMenuController::CreateMenuForContext(ContextMenuContext::Canvas, menuData);
+    REQUIRE(hOpen != nullptr);
+    CHECK((GetMenuState(hOpen, ID_CTX_BOOKMARKS, MF_BYCOMMAND) & MF_CHECKED) != 0);
+    CHECK((GetMenuState(hOpen, ID_CTX_THUMBNAILS, MF_BYCOMMAND) & MF_CHECKED) != 0);
+    wchar_t remLabel[64] = {};
+    GetMenuStringW(hOpen, ID_CTX_ADD_BOOKMARK, remLabel, 64, MF_BYCOMMAND);
+    CHECK(std::wstring(remLabel) == L"Remove Page Bookmark");
+    DestroyMenu(hOpen);
+}
+
+TEST_CASE("Navigation Drawer: Thumbnails Range, Auto-Scroll, Aspect Ratio & Independent Scroll") {
+    BookmarkController ctrl;
+    ctrl.OpenToTab(BookmarkPaneTab::Thumbnails);
+
+    // Visible range & EnsurePageVisibleInThumbnails
+    uint32_t firstV = 0, lastV = 0;
+    ctrl.GetVisibleThumbnailRange(50, 700.0f, 34.0f, firstV, lastV);
+    CHECK(firstV == 0);
+    CHECK(lastV >= 3);
+    CHECK(lastV <= 6);
+
+    ctrl.EnsurePageVisibleInThumbnails(25, 50, 700.0f, 34.0f);
+    CHECK(ctrl.GetScrollY() > 1000.0f);
+    ctrl.GetVisibleThumbnailRange(50, 700.0f, 34.0f, firstV, lastV);
+    CHECK(firstV <= 25);
+    CHECK(lastV > 25);
+
+    // Per-tab scroll independence
+    float thumbScroll = ctrl.GetScrollY();
+    ctrl.SetActiveTab(BookmarkPaneTab::Contents);
+    CHECK(ctrl.GetScrollY() == 0.0f);
+    ctrl.SetActiveTab(BookmarkPaneTab::Thumbnails);
+    CHECK(ctrl.GetScrollY() == thumbScroll);
+
+    // Thumbnail hit-testing
+    D2D1_RECT_F drawer = BookmarkPaneLayout::GetDrawerRect(1024.0f, 700.0f, 34.0f);
+    D2D1_RECT_F listR = BookmarkPaneLayout::GetListRect(drawer, true, false);
+    D2D1_RECT_F cell25 = BookmarkPaneLayout::GetThumbCellRect(listR, 25, ctrl.GetScrollY());
+    int hitIdx = -1;
+    CHECK(ctrl.HitTest(D2D1::Point2F(150.0f, (cell25.top + cell25.bottom) * 0.5f), 1024.0f, 700.0f, 34.0f, 50, 0, hitIdx) == BM_HIT_THUMB_ITEM);
+    CHECK(hitIdx == 25);
+
+    // Aspect ratio preservation (Portrait vs Landscape)
+    D2D1_RECT_F sampleCell = D2D1::RectF(0.0f, 0.0f, 300.0f, BookmarkPaneLayout::THUMB_CELL_HEIGHT);
+    D2D1_RECT_F portR = BookmarkPaneLayout::GetThumbPaperRect(sampleCell, D2D1::SizeF(612.0f, 792.0f));
+    D2D1_RECT_F landR = BookmarkPaneLayout::GetThumbPaperRect(sampleCell, D2D1::SizeF(792.0f, 612.0f));
+    CHECK((portR.bottom - portR.top) > (portR.right - portR.left));
+    CHECK((landR.right - landR.left) > (landR.bottom - landR.top));
+}
+
+TEST_CASE("Navigation Drawer: Saved Bookmarks CRUD, Default Titles & HKCU Registry Persistence") {
+    const std::wstring testRegRoot = L"Software\\LightPDF_Test\\Bookmarks";
+    RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\LightPDF_Test");
+
+    BookmarkController ctrl(testRegRoot);
+    const std::wstring testDoc = L"C:\\Temp\\Sample_Bookmark_Doc.pdf";
+
+    std::vector<BookmarkEntry> outlines(1);
+    outlines[0].title = L"Chapter 2";
+    outlines[0].hasValidTarget = true;
+    outlines[0].targetPage = 3;
+
+    // Default title uses outline context when available
+    CHECK(BookmarkController::BuildDefaultSavedTitle(1, outlines) == L"Page 2");
+    std::wstring t4 = BookmarkController::BuildDefaultSavedTitle(4, outlines);
+    CHECK(t4.find(L"Page 5") == 0);
+    CHECK(t4.find(L"Chapter 2") != std::wstring::npos);
+
+    // CRUD + duplicate prevention + sorting
+    std::vector<BookmarkEntry> saved;
+    REQUIRE(BookmarkController::AddUserBookmark(saved, 9, 120.5f, L"Late Note"));
+    REQUIRE(BookmarkController::AddUserBookmark(saved, 2, -1.0f, L"Early|Note"));
+    CHECK_FALSE(BookmarkController::AddUserBookmark(saved, 2, -1.0f, L"Early Note")); // duplicate after '|' sanitization
+    REQUIRE(saved.size() == 2);
+    CHECK(saved[0].targetPage == 2);
+    CHECK(saved[0].title == L"Early Note");
+    CHECK(saved[1].targetPage == 9);
+    CHECK(saved[1].source == BookmarkSource::UserSaved);
+
+    // Registry round-trip
+    REQUIRE(ctrl.SaveUserBookmarks(testDoc, saved));
+    auto loaded = ctrl.LoadUserBookmarks(testDoc);
+    REQUIRE(loaded.size() == 2);
+    CHECK(loaded[0].targetPage == 2);
+    CHECK(loaded[0].title == L"Early Note");
+    CHECK(loaded[1].targetPage == 9);
+    CHECK(std::abs(loaded[1].targetTopDip - 120.5f) < 0.2f);
+    CHECK(loaded[1].source == BookmarkSource::UserSaved);
+
+    // Hit-test Saved tab add button & delete button
+    ctrl.OpenToTab(BookmarkPaneTab::Saved);
+    D2D1_RECT_F drawer = BookmarkPaneLayout::GetDrawerRect(1024.0f, 768.0f, 34.0f);
+    D2D1_RECT_F addR = BookmarkPaneLayout::GetAddSavedBtnRect(drawer);
+    D2D1_RECT_F listR = BookmarkPaneLayout::GetListRect(drawer, true, true);
+    D2D1_RECT_F row0R = BookmarkPaneLayout::GetRowRect(listR, 0, 0.0f);
+    D2D1_RECT_F del0R = BookmarkPaneLayout::GetDeleteBtnRect(row0R, false);
+    int hitIdx = -1;
+    CHECK(ctrl.HitTest(D2D1::Point2F((addR.left + addR.right) * 0.5f, (addR.top + addR.bottom) * 0.5f), 1024.0f, 768.0f, 34.0f, 20, loaded.size(), hitIdx) == BM_HIT_ADD_SAVED_BTN);
+    CHECK(ctrl.HitTest(D2D1::Point2F((del0R.left + del0R.right) * 0.5f, (del0R.top + del0R.bottom) * 0.5f), 1024.0f, 768.0f, 34.0f, 20, loaded.size(), hitIdx) == BM_HIT_DELETE_SAVED_BTN);
+    CHECK(hitIdx == 0);
+
+    // Delete all & verify registry cleanup
+    REQUIRE(BookmarkController::RemoveUserBookmark(loaded, 0));
+    REQUIRE(BookmarkController::RemoveUserBookmark(loaded, 0));
+    CHECK_FALSE(BookmarkController::RemoveUserBookmark(loaded, 0));
+    REQUIRE(ctrl.SaveUserBookmarks(testDoc, loaded));
+    CHECK(ctrl.LoadUserBookmarks(testDoc).empty());
+
+    RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\LightPDF_Test");
+}

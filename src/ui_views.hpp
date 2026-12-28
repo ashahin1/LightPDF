@@ -19,6 +19,7 @@
 #include "recent_files_controller.hpp"
 #include "settings_controller.hpp"
 #include "print_preview_controller.hpp"
+#include "bookmark_controller.hpp"
 
 /**
  * @namespace UIViews
@@ -816,6 +817,59 @@ public:
         const std::vector<PrintPreviewHitBox>& hitBoxes,
         D2D1_RECT_F cardRect,
         int& outDropdownIdx
+    );
+};
+
+// =========================================================================
+// 15. Bookmark Pane Overlay View
+// =========================================================================
+
+/// @brief Pre-allocated brush and typography resources for rendering the unified Navigation overlay drawer.
+struct BookmarkPaneResources {
+    ID2D1SolidColorBrush* brushBg = nullptr;              ///< Solid dark drawer background brush
+    ID2D1SolidColorBrush* brushShadow = nullptr;          ///< Right-edge drop shadow brush
+    ID2D1SolidColorBrush* brushBorder = nullptr;          ///< Drawer divider and edge border brush
+    ID2D1SolidColorBrush* brushAccent = nullptr;          ///< Active row indicator bar and active thumbnail border
+    ID2D1SolidColorBrush* brushHoverBg = nullptr;         ///< Hovered row/tab background brush
+    ID2D1SolidColorBrush* brushActiveBg = nullptr;        ///< Active page row background brush
+    ID2D1SolidColorBrush* brushText = nullptr;            ///< Primary row and title text brush
+    ID2D1SolidColorBrush* brushTextDim = nullptr;         ///< Secondary/muted text and page badge brush
+    ID2D1SolidColorBrush* brushCloseHover = nullptr;      ///< Close/delete button hover fill brush
+    ID2D1SolidColorBrush* brushScrollThumb = nullptr;     ///< Inner vertical scrollbar thumb brush
+    ID2D1SolidColorBrush* brushPrimaryBtn = nullptr;      ///< Primary action button fill ("+ Bookmark Page N")
+    ID2D1SolidColorBrush* brushPrimaryBtnHover = nullptr; ///< Primary action button hover fill
+    ID2D1SolidColorBrush* brushPaper = nullptr;           ///< Theme-matched thumbnail paper placeholder fill
+    ID2D1SolidColorBrush* brushTabPillActive = nullptr;   ///< Active segmented tab pill fill
+    ID2D1Effect* colorMatrixEffect = nullptr;             ///< Optional D2D color matrix effect for Night/Sepia thumbnails
+    PageTheme pageTheme = PageTheme::Original;            ///< Active page color theme filter
+
+    IDWriteTextFormat* textFormatTitle = nullptr;         ///< Drawer header title format
+    IDWriteTextFormat* textFormatItem = nullptr;          ///< Row title text format
+    IDWriteTextFormat* textFormatPageNum = nullptr;       ///< Right-aligned page number / badge format
+    IDWriteTextFormat* textFormatClose = nullptr;         ///< Header close [×] glyph format
+    IDWriteTextFormat* textFormatEmpty = nullptr;         ///< Centered empty/encrypted state message format
+    IDWriteTextFormat* textFormatTabPill = nullptr;       ///< Centered tab pill and button label format
+};
+
+/// @brief Renders the non-modal left Bookmarks (PDF Outline) overlay drawer.
+class BookmarkPaneView {
+public:
+    /**
+     * @brief Renders the virtualized Bookmarks overlay drawer along the left edge of the window.
+     * @param ctx Active Direct2D device context (must be inside BeginDraw/EndDraw).
+     * @param dwriteFactory DirectWrite factory for creating ellipsis-trimmed row text layouts.
+     * @param info Immutable render descriptor built by BookmarkController.
+     * @param dipWidth Window client width in DIPs.
+     * @param dipHeight Window client height in DIPs.
+     * @param res Pre-allocated brushes and typography resources.
+     */
+    static void Render(
+        ID2D1DeviceContext* ctx,
+        IDWriteFactory* dwriteFactory,
+        const BookmarkPaneRenderInfo& info,
+        float dipWidth,
+        float dipHeight,
+        const BookmarkPaneResources& res
     );
 };
 

@@ -1474,6 +1474,250 @@ D2D1_RECT_F PdfParser::PdfRectToPageDip(
     return D2D1::RectF(left, top, right, bottom);
 }
 
+static bool FindDictKeyPos(const std::string& dict, const std::string& key, size_t& outValPos) {
+    size_t pos = 0;
+    while ((pos = dict.find(key, pos)) != std::string::npos) {
+        if (pos > 0 && dict[pos - 1] == '/') {
+            pos += key.size();
+            continue;
+        }
+        size_t after = pos + key.size();
+        if (after < dict.size()) {
+            unsigned char c = (unsigned char)dict[after];
+            if (isalnum(c) || c == '_' || c == '-' || c == '.') {
+                pos += key.size();
+                continue;
+            }
+        }
+        while (after < dict.size() && (dict[after] == ' ' || dict[after] == '\t' || dict[after] == '\r' || dict[after] == '\n')) {
+            after++;
+        }
+        if (after < dict.size()) {
+            outValPos = after;
+            return true;
+        }
+        return false;
+    }
+    return false;
+}
+
+static std::string DecodePdfNameString(const std::string& rawName) {
+    std::string out;
+    size_t i = 0;
+    if (!rawName.empty() && rawName[0] == '/') i = 1;
+    out.reserve(rawName.size() - i);
+    while (i < rawName.size()) {
+        if (rawName[i] == '#' && i + 2 < rawName.size()) {
+            auto hexVal = [](char ch) -> int {
+                if (ch >= '0' && ch <= '9') return ch - '0';
+                if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
+                if (ch >= 'A' && ch <= 'F') return ch - 'A' + 10;
+                return -1;
+            };
+            int h1 = hexVal(rawName[i + 1]);
+            int h2 = hexVal(rawName[i + 2]);
+            if (h1 >= 0 && h2 >= 0) {
+                out.push_back((char)((h1 << 4) | h2));
+                i += 3;
+                continue;
+            }
+        }
+        out.push_back(rawName[i++]);
+    }
+    return out;
+}
+
+static std::string UnescapePdfLiteralString(const std::string& raw) {
+    if (raw.size() >= 2 && raw.front() == '(' && raw.back() == ')') {
+        std::string out;
+        out.reserve(raw.size());
+        for (size_t i = 1; i + 1 < raw.size(); ++i) {
+            if (raw[i] == '\\' && i + 1 < raw.size() - 1) {
+                char next = raw[++i];
+                switch (next) {
+                case 'n': out.push_back('\n'); break;
+                case 'r': out.push_back('\r'); break;
+                case 't': out.push_back('\t'); break;
+                case 'b': out.push_back('\b'); break;
+                case 'f': out.push_back('\f'); break;
+                case '(': out.push_back('('); break;
+                case ')': out.push_back(')'); break;
+                case '\\': out.push_back('\\'); break;
+                case '\r':
+                    if (i + 1 < raw.size() - 1 && raw[i + 1] == '\n') i++;
+                    break;
+                case '\n':
+                    break;
+                default:
+                    if (next >= '0' && next <= '7') {
+                        int val = next - '0';
+                        for (int k = 0; k < 2 && i + 1 < raw.size() - 1 && raw[i + 1] >= '0' && raw[i + 1] <= '7'; ++k) {
+                            val = val * 8 + (raw[++i] - '0');
+                        }
+                        out.push_back((char)(val & 0xFF));
+                    } else {
+                        out.push_back(next);
+                    }
+                    break;
+                }
+            } else {
+                out.push_back(raw[i]);
+            }
+        }
+        return out;
+    } else if (raw.size() >= 2 && raw.front() == '<' && raw.back() == '>') {
+        std::string hex;
+        for (size_t i = 1; i + 1 < raw.size(); ++i) {
+            char c = raw[i];
+            if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+                hex.push_back(c);
+            }
+        }
+        if (hex.size() % 2 == 1) hex.push_back('0');
+        std::string out;
+        out.reserve(hex.size() / 2);
+        auto hv = [](char ch) -> int {
+            if (ch >= '0' && ch <= '9') return ch - '0';
+            if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
+            if (ch >= 'A' && ch <= 'F') return ch - 'A' + 10;
+            return 0;
+        };
+        for (size_t i = 0; i + 1 < hex.size(); i += 2) {
+            out.push_back((char)((hv(hex[i]) << 4) | hv(hex[i + 1])));
+        }
+        return out;
+    }
+    return DecodePdfNameString(raw);
+}
+
+static bool ReadBalancedPdfStringOrName(const std::string& src, size_t startPos, std::string& outRaw, size_t& outEndPos) {
+    if (startPos >= src.size()) return false;
+    char ch = src[startPos];
+    if (ch == '(') {
+        size_t p = startPos + 1;
+        int depth = 1;
+        bool escape = false;
+        while (p < src.size() && depth > 0) {
+            if (escape) {
+                escape = false;
+            } else if (src[p] == '\\') {
+                escape = true;
+            } else if (src[p] == '(') {
+                depth++;
+            } else if (src[p] == ')') {
+                depth--;
+            }
+            p++;
+        }
+        if (depth != 0) return false;
+        outRaw = src.substr(startPos, p - startPos);
+        outEndPos = p;
+        return true;
+    } else if (ch == '<' && startPos + 1 < src.size() && src[startPos + 1] != '<') {
+        size_t endPos = src.find('>', startPos + 1);
+        if (endPos == std::string::npos) return false;
+        outRaw = src.substr(startPos, endPos - startPos + 1);
+        outEndPos = endPos + 1;
+        return true;
+    } else if (ch == '/') {
+        size_t p = startPos + 1;
+        while (p < src.size()) {
+            char c = src[p];
+            if (c == ' ' || c == '\t' || c == '\r' || c == '\n' ||
+                c == '/' || c == '[' || c == ']' || c == '<' || c == '>' ||
+                c == '(' || c == ')' || c == '{' || c == '}' || c == '%') {
+                break;
+            }
+            p++;
+        }
+        outRaw = src.substr(startPos, p - startPos);
+        outEndPos = p;
+        return true;
+    }
+    return false;
+}
+
+static std::string_view StripPdfObjHeader(std::string_view objStr) {
+    size_t p = 0;
+    auto skipWs = [&]() {
+        while (p < objStr.size() && (objStr[p] == ' ' || objStr[p] == '\t' || objStr[p] == '\r' || objStr[p] == '\n')) {
+            p++;
+        }
+    };
+    skipWs();
+    size_t startObj = p;
+    if (p < objStr.size() && isdigit((unsigned char)objStr[p])) {
+        while (p < objStr.size() && isdigit((unsigned char)objStr[p])) p++;
+        skipWs();
+        if (p < objStr.size() && isdigit((unsigned char)objStr[p])) {
+            while (p < objStr.size() && isdigit((unsigned char)objStr[p])) p++;
+            skipWs();
+            if (p + 3 <= objStr.size() && objStr.compare(p, 3, "obj") == 0) {
+                size_t afterObj = p + 3;
+                if (afterObj == objStr.size() || objStr[afterObj] == ' ' || objStr[afterObj] == '\t' ||
+                    objStr[afterObj] == '\r' || objStr[afterObj] == '\n' ||
+                    objStr[afterObj] == '<' || objStr[afterObj] == '[' ||
+                    objStr[afterObj] == '(' || objStr[afterObj] == '/') {
+                    p = afterObj;
+                    skipWs();
+                    return objStr.substr(p);
+                }
+            }
+        }
+    }
+    return objStr.substr(startObj);
+}
+
+float PdfParser::GetPageHeightPoints(uint32_t pageIndex) const {
+    if (pageIndex >= m_pageObjectNums.size()) return 792.0f;
+    std::string pageDict = GetObjectString(m_pageObjectNums[pageIndex]);
+    if (pageDict.empty()) return 792.0f;
+
+    float x0 = 0.0f, y0 = 0.0f, x1 = 612.0f, y1 = 792.0f;
+    auto parseBox = [](const std::string& dict, const std::string& key, float& rx0, float& ry0, float& rx1, float& ry1) -> bool {
+        size_t valPos = 0;
+        if (FindDictKeyPos(dict, key, valPos) && dict[valPos] == '[') {
+            size_t b2 = dict.find(']', valPos);
+            if (b2 != std::string::npos) {
+                std::string mbStr = dict.substr(valPos + 1, b2 - valPos - 1);
+                std::stringstream ss(mbStr);
+                float a = 0.0f, b = 0.0f, c = 0.0f, d = 0.0f;
+                if (ss >> a >> b >> c >> d) {
+                    rx0 = (std::min)(a, c);
+                    ry0 = (std::min)(b, d);
+                    rx1 = (std::max)(a, c);
+                    ry1 = (std::max)(b, d);
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+
+    WalkPageHierarchy(pageDict, [&](const std::string& dict) {
+        return parseBox(dict, "/CropBox", x0, y0, x1, y1) || parseBox(dict, "/MediaBox", x0, y0, x1, y1);
+    });
+
+    float boxW = (std::max)(1.0f, x1 - x0);
+    float boxH = (std::max)(1.0f, y1 - y0);
+
+    int rotate = 0;
+    WalkPageHierarchy(pageDict, [&](const std::string& dict) {
+        size_t valPos = 0;
+        if (FindDictKeyPos(dict, "/Rotate", valPos)) {
+            char* endPtr = nullptr;
+            long r = strtol(dict.c_str() + valPos, &endPtr, 10);
+            if (endPtr != dict.c_str() + valPos) {
+                rotate = ((int)r % 360 + 360) % 360;
+                return true;
+            }
+        }
+        return false;
+    });
+
+    return (rotate == 90 || rotate == 270) ? boxW : boxH;
+}
+
 bool PdfParser::ParseDestArray(
     const std::string& destStr,
     uint32_t& outPageIndex,
@@ -1486,34 +1730,307 @@ bool PdfParser::ParseDestArray(
     size_t end = destStr.find(']', start);
     if (end == std::string::npos) return false;
 
-    std::string inner = destStr.substr(start + 1, end - start - 1);
-    std::stringstream ss(inner);
-    uint32_t pageVal = 0;
-    std::string nextTok;
-    if (!(ss >> pageVal)) return false;
+    std::string rawInner = destStr.substr(start + 1, end - start - 1);
+    // Normalize token boundaries around '/' so compact forms like "3 0 R/XYZ 0 540 0" split cleanly
+    std::string inner;
+    inner.reserve(rawInner.size() + 8);
+    for (char c : rawInner) {
+        if (c == '/') inner.push_back(' ');
+        inner.push_back(c);
+    }
 
-    if (ss >> nextTok && (nextTok == "0" || nextTok == "R")) {
-        auto it = std::find(m_pageObjectNums.begin(), m_pageObjectNums.end(), pageVal);
-        if (it == m_pageObjectNums.end()) return false;
-        outPageIndex = static_cast<uint32_t>(std::distance(m_pageObjectNums.begin(), it));
-        if (nextTok == "0") ss >> nextTok;
-        ss >> nextTok;
+    auto isAllDigits = [](const std::string& s) -> bool {
+        if (s.empty()) return false;
+        for (unsigned char ch : s) {
+            if (!isdigit(ch)) return false;
+        }
+        return true;
+    };
+
+    std::stringstream ss(inner);
+    std::string firstTok;
+    if (!(ss >> firstTok) || !isAllDigits(firstTok)) return false;
+    uint32_t pageVal = (uint32_t)strtoul(firstTok.c_str(), nullptr, 10);
+
+    std::string fitType;
+    std::string tok2;
+    if (ss >> tok2) {
+        if (isAllDigits(tok2)) {
+            std::string tok3;
+            if (ss >> tok3 && tok3 == "R") {
+                auto it = std::find(m_pageObjectNums.begin(), m_pageObjectNums.end(), pageVal);
+                if (it == m_pageObjectNums.end()) return false;
+                outPageIndex = static_cast<uint32_t>(std::distance(m_pageObjectNums.begin(), it));
+                ss >> fitType;
+            } else {
+                return false;
+            }
+        } else if (tok2 == "R") {
+            auto it = std::find(m_pageObjectNums.begin(), m_pageObjectNums.end(), pageVal);
+            if (it == m_pageObjectNums.end()) return false;
+            outPageIndex = static_cast<uint32_t>(std::distance(m_pageObjectNums.begin(), it));
+            ss >> fitType;
+        } else {
+            if (pageVal >= m_pageObjectNums.size()) return false;
+            outPageIndex = pageVal;
+            fitType = tok2;
+        }
     } else {
         if (pageVal >= m_pageObjectNums.size()) return false;
         outPageIndex = pageVal;
     }
 
-    if (nextTok == "/XYZ") {
+    auto convertTopPtToDip = [&](const std::string& yStr) {
+        if (yStr.empty() || yStr == "null") return;
+        char* endPtr = nullptr;
+        float topPt = (float)strtod(yStr.c_str(), &endPtr);
+        if (endPtr != yStr.c_str()) {
+            float pageH = GetPageHeightPoints(outPageIndex);
+            outTopDip = (pageH > 0.0f) ? (std::max)(0.0f, (pageH - topPt) * PDF_POINT_TO_DIP) : -1.0f;
+        }
+    };
+
+    if (fitType == "/XYZ") {
         std::string xStr, yStr;
-        if (ss >> xStr >> yStr && yStr != "null") {
-            char* endPtr = nullptr;
-            float topPt = (float)strtod(yStr.c_str(), &endPtr);
-            if (endPtr != yStr.c_str()) {
-                outTopDip = topPt * PDF_POINT_TO_DIP;
-            }
+        if (ss >> xStr >> yStr) {
+            convertTopPtToDip(yStr);
+        }
+    } else if (fitType == "/FitH" || fitType == "/FitBH") {
+        std::string yStr;
+        if (ss >> yStr) {
+            convertTopPtToDip(yStr);
         }
     }
     return true;
+}
+
+bool PdfParser::ResolveNamedDest(
+    const std::string& destName,
+    uint32_t& outPageIndex,
+    float& outTopDip
+) const {
+    if (!IsLoaded() || m_isEncrypted || m_rootObjNum == 0 || destName.empty()) return false;
+    std::string rootDict = GetObjectString(m_rootObjNum);
+    if (rootDict.empty()) return false;
+
+    auto resolveDestObject = [&](const std::string& rawObjStr) -> bool {
+        std::string_view body = StripPdfObjHeader(rawObjStr);
+        if (body.empty()) return false;
+        if (body[0] == '[') {
+            return ParseDestArray(std::string(body), outPageIndex, outTopDip);
+        }
+        if (body.find("<<") != std::string_view::npos) {
+            return ResolveDestValue(std::string(body), "/D", outPageIndex, outTopDip);
+        }
+        return false;
+    };
+
+    // 1. PDF 1.1 /Root -> /Dests dictionary
+    std::string destsDict = ResolveDict(rootDict, "/Dests");
+    if (!destsDict.empty()) {
+        std::string lookupKey = "/" + destName;
+        size_t valPos = 0;
+        if (FindDictKeyPos(destsDict, lookupKey, valPos)) {
+            if (destsDict[valPos] == '[') {
+                if (ParseDestArray(destsDict.substr(valPos), outPageIndex, outTopDip)) return true;
+            } else if (destsDict[valPos] == '<' && valPos + 1 < destsDict.size() && destsDict[valPos + 1] == '<') {
+                if (ResolveDestValue(destsDict.substr(valPos), "/D", outPageIndex, outTopDip)) return true;
+            } else {
+                uint32_t refObj = 0;
+                if (FindIndirectRef(destsDict, lookupKey, refObj) && refObj > 0) {
+                    if (resolveDestObject(GetObjectString(refObj))) return true;
+                }
+            }
+        }
+    }
+
+    // 2. PDF 1.2+ /Root -> /Names -> /Dests name tree
+    std::string namesDict = ResolveDict(rootDict, "/Names");
+    if (namesDict.empty()) return false;
+    std::string destTreeDict = ResolveDict(namesDict, "/Dests");
+    if (destTreeDict.empty()) return false;
+
+    std::vector<uint32_t> visitedNodes;
+    auto insertUnique = [](std::vector<uint32_t>& vec, uint32_t val) -> bool {
+        auto it = std::lower_bound(vec.begin(), vec.end(), val);
+        if (it != vec.end() && *it == val) return false;
+        vec.insert(it, val);
+        return true;
+    };
+    auto searchNameTree = [&](auto& self, const std::string& nodeDict, int depth) -> bool {
+        if (depth > 16 || nodeDict.empty()) return false;
+
+        // Check /Limits optimization when present
+        size_t limPos = 0;
+        if (FindDictKeyPos(nodeDict, "/Limits", limPos) && nodeDict[limPos] == '[') {
+            size_t p = limPos + 1;
+            std::string minRaw, maxRaw;
+            size_t nextP = p;
+            while (p < nodeDict.size() && (nodeDict[p] == ' ' || nodeDict[p] == '\t' || nodeDict[p] == '\r' || nodeDict[p] == '\n')) p++;
+            if (ReadBalancedPdfStringOrName(nodeDict, p, minRaw, nextP)) {
+                p = nextP;
+                while (p < nodeDict.size() && (nodeDict[p] == ' ' || nodeDict[p] == '\t' || nodeDict[p] == '\r' || nodeDict[p] == '\n')) p++;
+                if (ReadBalancedPdfStringOrName(nodeDict, p, maxRaw, nextP)) {
+                    std::string minKey = UnescapePdfLiteralString(minRaw);
+                    std::string maxKey = UnescapePdfLiteralString(maxRaw);
+                    if (destName < minKey || destName > maxKey) {
+                        return false;
+                    }
+                }
+            }
+        }
+
+        // Leaf node: /Names [ (key1) val1 (key2) val2 ... ]
+        size_t arrPos = 0;
+        if (FindDictKeyPos(nodeDict, "/Names", arrPos)) {
+            std::string arrContainer;
+            size_t startIdx = 0;
+            if (nodeDict[arrPos] == '[') {
+                arrContainer = nodeDict;
+                startIdx = arrPos + 1;
+            } else {
+                uint32_t arrObj = 0;
+                if (FindIndirectRef(nodeDict, "/Names", arrObj) && arrObj > 0) {
+                    arrContainer = GetObjectString(arrObj);
+                    size_t b = arrContainer.find('[');
+                    if (b != std::string::npos) startIdx = b + 1;
+                    else arrContainer.clear();
+                }
+            }
+
+            if (!arrContainer.empty()) {
+                size_t p = startIdx;
+                while (p < arrContainer.size()) {
+                    while (p < arrContainer.size() && (arrContainer[p] == ' ' || arrContainer[p] == '\t' || arrContainer[p] == '\r' || arrContainer[p] == '\n')) p++;
+                    if (p >= arrContainer.size() || arrContainer[p] == ']') break;
+
+                    std::string keyRaw;
+                    size_t afterKey = p;
+                    if (!ReadBalancedPdfStringOrName(arrContainer, p, keyRaw, afterKey)) break;
+                    std::string keyDecoded = UnescapePdfLiteralString(keyRaw);
+
+                    p = afterKey;
+                    while (p < arrContainer.size() && (arrContainer[p] == ' ' || arrContainer[p] == '\t' || arrContainer[p] == '\r' || arrContainer[p] == '\n')) p++;
+                    if (p >= arrContainer.size() || arrContainer[p] == ']') break;
+
+                    bool match = (keyDecoded == destName);
+                    if (arrContainer[p] == '[') {
+                        size_t bEnd = arrContainer.find(']', p);
+                        if (bEnd == std::string::npos) break;
+                        if (match && ParseDestArray(arrContainer.substr(p, bEnd - p + 1), outPageIndex, outTopDip)) {
+                            return true;
+                        }
+                        p = bEnd + 1;
+                    } else if (arrContainer.compare(p, 2, "<<") == 0) {
+                        size_t j = p + 2;
+                        int dDepth = 1;
+                        while (j + 1 < arrContainer.size() && dDepth > 0) {
+                            if (arrContainer.compare(j, 2, "<<") == 0) { dDepth++; j += 2; }
+                            else if (arrContainer.compare(j, 2, ">>") == 0) { dDepth--; j += 2; }
+                            else j++;
+                        }
+                        if (dDepth != 0) break;
+                        if (match && ResolveDestValue(arrContainer.substr(p, j - p), "/D", outPageIndex, outTopDip)) {
+                            return true;
+                        }
+                        p = j;
+                    } else {
+                        std::stringstream rss(arrContainer.substr(p));
+                        uint32_t refNum = 0, genNum = 0;
+                        std::string rTok;
+                        if (rss >> refNum >> genNum >> rTok && rTok == "R") {
+                            std::streamoff consumed = rss.tellg();
+                            p = (consumed > 0) ? (p + (size_t)consumed) : arrContainer.size();
+                            if (match && resolveDestObject(GetObjectString(refNum))) {
+                                return true;
+                            }
+                        } else {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Intermediate node: /Kids [ obj1 0 R obj2 0 R ... ]
+        size_t kidsPos = 0;
+        if (FindDictKeyPos(nodeDict, "/Kids", kidsPos)) {
+            std::string kidsStr;
+            if (nodeDict[kidsPos] == '[') {
+                size_t kEnd = nodeDict.find(']', kidsPos);
+                if (kEnd != std::string::npos) kidsStr = nodeDict.substr(kidsPos + 1, kEnd - kidsPos - 1);
+            } else {
+                uint32_t kidsObj = 0;
+                if (FindIndirectRef(nodeDict, "/Kids", kidsObj) && kidsObj > 0) {
+                    std::string ko = GetObjectString(kidsObj);
+                    size_t b1 = ko.find('[');
+                    size_t b2 = ko.rfind(']');
+                    if (b1 != std::string::npos && b2 != std::string::npos && b2 > b1) {
+                        kidsStr = ko.substr(b1 + 1, b2 - b1 - 1);
+                    }
+                }
+            }
+            if (!kidsStr.empty()) {
+                std::stringstream kss(kidsStr);
+                uint32_t kNum = 0, kGen = 0;
+                std::string rTok;
+                while (kss >> kNum >> kGen >> rTok) {
+                    if (rTok == "R" && kNum > 0 && insertUnique(visitedNodes, kNum)) {
+                        if (self(self, GetObjectString(kNum), depth + 1)) return true;
+                    }
+                }
+            }
+        }
+        return false;
+    };
+
+    return searchNameTree(searchNameTree, destTreeDict, 0);
+}
+
+bool PdfParser::ResolveDestValue(
+    const std::string& dictStr,
+    const std::string& key,
+    uint32_t& outPageIndex,
+    float& outTopDip
+) const {
+    outPageIndex = 0;
+    outTopDip = -1.0f;
+    size_t valPos = 0;
+    if (!FindDictKeyPos(dictStr, key, valPos)) return false;
+
+    char ch = dictStr[valPos];
+    if (ch == '[') {
+        return ParseDestArray(dictStr.substr(valPos), outPageIndex, outTopDip);
+    }
+    if (ch == '(' || (ch == '<' && valPos + 1 < dictStr.size() && dictStr[valPos + 1] != '<') || ch == '/') {
+        std::string rawDest;
+        size_t endPos = valPos;
+        if (ReadBalancedPdfStringOrName(dictStr, valPos, rawDest, endPos)) {
+            std::string decodedName = UnescapePdfLiteralString(rawDest);
+            return ResolveNamedDest(decodedName, outPageIndex, outTopDip);
+        }
+        return false;
+    }
+
+    uint32_t destObj = 0;
+    if (FindIndirectRef(dictStr, key, destObj) && destObj > 0) {
+        std::string rawObj = GetObjectString(destObj);
+        std::string_view bodyView = StripPdfObjHeader(rawObj);
+        if (bodyView.empty()) return false;
+        std::string objStr(bodyView);
+        if (objStr[0] == '[') {
+            return ParseDestArray(objStr, outPageIndex, outTopDip);
+        }
+        if (objStr.compare(0, 2, "<<") == 0) {
+            return ResolveDestValue(objStr, "/D", outPageIndex, outTopDip);
+        }
+        std::string rawDest;
+        size_t endPos = 0;
+        if (ReadBalancedPdfStringOrName(objStr, 0, rawDest, endPos)) {
+            return ResolveNamedDest(UnescapePdfLiteralString(rawDest), outPageIndex, outTopDip);
+        }
+    }
+    return false;
 }
 
 void PdfParser::ExtractPageLinks(
@@ -1639,48 +2156,20 @@ void PdfParser::ExtractPageLinks(
                     }
                 }
             } else if (aAction.find("/GoTo") != std::string::npos) {
-                size_t dPos = aAction.find("/D");
-                if (dPos != std::string::npos) {
-                    size_t dArrPos = aAction.find('[', dPos);
-                    uint32_t destPage = 0;
-                    float destTop = -1.0f;
-                    if (dArrPos != std::string::npos) {
-                        if (ParseDestArray(aAction.substr(dArrPos), destPage, destTop)) {
-                            outLinks.push_back({ PdfLinkType::InternalPage, dipRect, L"", destPage, destTop, false });
-                            continue;
-                        }
-                    } else {
-                        uint32_t dObj = 0;
-                        if (FindIndirectRef(aAction.substr(dPos), "/D", dObj)) {
-                            if (ParseDestArray(GetObjectString(dObj), destPage, destTop)) {
-                                outLinks.push_back({ PdfLinkType::InternalPage, dipRect, L"", destPage, destTop, false });
-                                continue;
-                            }
-                        }
-                    }
+                uint32_t destPage = 0;
+                float destTop = -1.0f;
+                if (ResolveDestValue(aAction, "/D", destPage, destTop)) {
+                    outLinks.push_back({ PdfLinkType::InternalPage, dipRect, L"", destPage, destTop, false });
+                    continue;
                 }
             }
         }
 
-        size_t destPos = aDict.find("/Dest");
-        if (destPos != std::string::npos) {
-            size_t dArrPos = aDict.find('[', destPos);
-            uint32_t destPage = 0;
-            float destTop = -1.0f;
-            if (dArrPos != std::string::npos) {
-                if (ParseDestArray(aDict.substr(dArrPos), destPage, destTop)) {
-                    outLinks.push_back({ PdfLinkType::InternalPage, dipRect, L"", destPage, destTop, false });
-                    continue;
-                }
-            } else {
-                uint32_t dObj = 0;
-                if (FindIndirectRef(aDict.substr(destPos), "/Dest", dObj)) {
-                    if (ParseDestArray(GetObjectString(dObj), destPage, destTop)) {
-                        outLinks.push_back({ PdfLinkType::InternalPage, dipRect, L"", destPage, destTop, false });
-                        continue;
-                    }
-                }
-            }
+        uint32_t destPage = 0;
+        float destTop = -1.0f;
+        if (ResolveDestValue(aDict, "/Dest", destPage, destTop)) {
+            outLinks.push_back({ PdfLinkType::InternalPage, dipRect, L"", destPage, destTop, false });
+            continue;
         }
     }
 }
@@ -1987,6 +2476,133 @@ bool PdfParser::ExtractMetadata(PdfMetadata& outMetadata) const {
         }
     }
 
+    return true;
+}
+
+bool PdfParser::ExtractBookmarks(std::vector<PdfOutlineItem>& outItems) const {
+    outItems.clear();
+    if (!IsLoaded() || m_isEncrypted || m_rootObjNum == 0) return false;
+
+    std::string rootDict = GetObjectString(m_rootObjNum);
+    if (rootDict.empty()) return false;
+
+    uint32_t outlinesObj = 0;
+    std::string outlinesDict;
+    if (FindIndirectRef(rootDict, "/Outlines", outlinesObj) && outlinesObj > 0) {
+        outlinesDict = GetObjectString(outlinesObj);
+    } else {
+        outlinesDict = ResolveDict(rootDict, "/Outlines");
+    }
+    if (outlinesDict.empty()) return false;
+
+    uint32_t firstObj = 0;
+    if (!FindIndirectRef(outlinesDict, "/First", firstObj) || firstObj == 0) {
+        return true; // /Outlines dictionary exists, just empty
+    }
+
+    constexpr int kMaxDepth = 16;
+    constexpr size_t kMaxNodes = 4096;
+    std::vector<uint32_t> visitedObjs;
+    auto insertUnique = [](std::vector<uint32_t>& vec, uint32_t val) -> bool {
+        auto it = std::lower_bound(vec.begin(), vec.end(), val);
+        if (it != vec.end() && *it == val) return false;
+        vec.insert(it, val);
+        return true;
+    };
+
+    auto sanitizeTitle = [](std::wstring& s) {
+        for (wchar_t& ch : s) {
+            if (ch == L'\r' || ch == L'\n' || ch == L'\t') ch = L' ';
+        }
+        size_t first = s.find_first_not_of(L" ");
+        if (first == std::wstring::npos) {
+            s.clear();
+            return;
+        }
+        size_t last = s.find_last_not_of(L" ");
+        s = s.substr(first, last - first + 1);
+    };
+
+    auto walkSiblings = [&](auto& self, uint32_t curObj, int depth, int parentIndex) -> void {
+        while (curObj > 0 && outItems.size() < kMaxNodes && depth <= kMaxDepth) {
+            if (!insertUnique(visitedObjs, curObj)) break; // Cycle guard (SEC-11)
+
+            std::string nodeDict = GetObjectString(curObj);
+            if (nodeDict.empty()) break;
+
+            PdfOutlineItem item;
+            item.depth = depth;
+            item.parentIndex = parentIndex;
+
+            // 1. Extract and decode /Title (direct or indirect)
+            std::string rawTitle = ExtractDictRawValue(nodeDict, "/Title");
+            if (rawTitle.empty()) {
+                uint32_t titleObj = 0;
+                if (FindIndirectRef(nodeDict, "/Title", titleObj) && titleObj > 0) {
+                    std::string tObjRaw = GetObjectString(titleObj);
+                    std::string tObjStr(StripPdfObjHeader(tObjRaw));
+                    size_t endP = 0;
+                    ReadBalancedPdfStringOrName(tObjStr, 0, rawTitle, endP);
+                }
+            }
+            if (!rawTitle.empty()) {
+                item.title = DecodePdfMetadataString(rawTitle);
+                if (item.title == L"\u2014") item.title.clear();
+                sanitizeTitle(item.title);
+            }
+
+            // 2. Check /Count sign for initial collapsed state (ISO 32000-1 §12.3.3)
+            size_t countPos = 0;
+            if (FindDictKeyPos(nodeDict, "/Count", countPos)) {
+                char* endPtr = nullptr;
+                long cnt = strtol(nodeDict.c_str() + countPos, &endPtr, 10);
+                if (endPtr != nodeDict.c_str() + countPos && cnt < 0) {
+                    item.expanded = false;
+                }
+            }
+
+            // 3. Resolve destination from /Dest or /A (/S /GoTo -> /D)
+            uint32_t destPage = 0;
+            float destTop = -1.0f;
+            if (ResolveDestValue(nodeDict, "/Dest", destPage, destTop)) {
+                item.targetPage = destPage;
+                item.targetTopDip = destTop;
+                item.hasValidTarget = true;
+            } else {
+                std::string aDict = ResolveDict(nodeDict, "/A");
+                if (!aDict.empty() && aDict.find("/GoTo") != std::string::npos) {
+                    if (ResolveDestValue(aDict, "/D", destPage, destTop)) {
+                        item.targetPage = destPage;
+                        item.targetTopDip = destTop;
+                        item.hasValidTarget = true;
+                    }
+                }
+            }
+
+            // 4. Check children & emit node if meaningful
+            uint32_t childObj = 0;
+            bool hasChildRef = FindIndirectRef(nodeDict, "/First", childObj) && childObj > 0;
+            if (!item.title.empty() || item.hasValidTarget || hasChildRef) {
+                if (item.title.empty()) item.title = L"Untitled";
+                int itemIndex = (int)outItems.size();
+                outItems.push_back(std::move(item));
+
+                if (hasChildRef && depth + 1 <= kMaxDepth && outItems.size() < kMaxNodes) {
+                    size_t beforeChildren = outItems.size();
+                    self(self, childObj, depth + 1, itemIndex);
+                    if (outItems.size() > beforeChildren) {
+                        outItems[itemIndex].hasChildren = true;
+                    }
+                }
+            }
+
+            uint32_t nextObj = 0;
+            if (!FindIndirectRef(nodeDict, "/Next", nextObj) || nextObj == 0) break;
+            curObj = nextObj;
+        }
+    };
+
+    walkSiblings(walkSiblings, firstObj, 0, -1);
     return true;
 }
 

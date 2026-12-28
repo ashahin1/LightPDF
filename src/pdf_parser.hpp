@@ -136,6 +136,18 @@ struct PdfMetadata {
     bool isEncrypted = false;
 };
 
+/// @brief Represents a single hierarchical bookmark entry extracted from a PDF /Outlines tree.
+struct PdfOutlineItem {
+    std::wstring title;             ///< Decoded Unicode bookmark title
+    uint32_t targetPage = 0;        ///< 0-based destination page index
+    float targetTopDip = -1.0f;     ///< Optional top-down offset on targetPage in DIPs (-1 = top of page)
+    int depth = 0;                  ///< 0-based outline nesting depth
+    int parentIndex = -1;           ///< Index of parent item in flat outline list (-1 for root level)
+    bool hasChildren = false;       ///< True if this item owns child outline entries
+    bool expanded = true;           ///< Initial expansion state derived from PDF /Count sign
+    bool hasValidTarget = false;    ///< True if item resolved to a valid internal page destination
+};
+
 /**
  * @class PdfParser
  * @brief High-speed thread-confined PDF parser for text extraction, CMap decoding, and metadata indexing.
@@ -178,6 +190,13 @@ public:
      * @return true if metadata dictionary was resolved.
      */
     bool ExtractMetadata(PdfMetadata& outMetadata) const;
+
+    /**
+     * @brief Extracts the document's hierarchical /Outlines (bookmarks/TOC) into a flat pre-order list.
+     * @param outItems Target vector receiving decoded outline entries.
+     * @return true if /Outlines existed and was parsed (even if empty), false if not loaded, encrypted, or absent.
+     */
+    bool ExtractBookmarks(std::vector<PdfOutlineItem>& outItems) const;
 
     /// @brief Returns PDF specification version string (e.g. "1.7").
     std::string GetPdfVersion() const { return m_pdfVersion; }
@@ -283,6 +302,24 @@ private:
         uint32_t& outPageIndex,
         float& outTopDip
     ) const;
+
+    /// @brief Resolves a destination key (/Dest or /D) from a dictionary supporting arrays, indirect refs, and named destinations.
+    bool ResolveDestValue(
+        const std::string& dictStr,
+        const std::string& key,
+        uint32_t& outPageIndex,
+        float& outTopDip
+    ) const;
+
+    /// @brief Resolves a named destination via /Root -> /Dests dictionary or /Root -> /Names -> /Dests name tree.
+    bool ResolveNamedDest(
+        const std::string& destName,
+        uint32_t& outPageIndex,
+        float& outTopDip
+    ) const;
+
+    /// @brief Returns the effective displayed height of a page in PDF points (accounting for /CropBox, /MediaBox, and /Rotate).
+    float GetPageHeightPoints(uint32_t pageIndex) const;
 
     static D2D1_RECT_F PdfRectToPageDip(
         float rx0, float ry0, float rx1, float ry1,

@@ -547,8 +547,8 @@ void HelpOverlayView::Render(
 
     // 4. Category Tabs
     static const wchar_t* tabLabels[5] = {
-        L"All (41)",
-        L"Navigation (10)",
+        L"All (42)",
+        L"Navigation (11)",
         L"Zoom & View (10)",
         L"Tabs & Files (10)",
         L"Search & Tools (11)"
@@ -611,6 +611,7 @@ void HelpOverlayView::Render(
         { L"Right / Left Arrow",    L"Next / Previous page" },
         { L"Alt + \x2190 / \x2192", L"Back / Forward link history" },
         { L"Home / End",            L"Jump to first / last page" },
+        { L"Ctrl + B / Shift+B",    L"Bookmarks / Page Thumbnails pane" },
         { L"Mouse Wheel",           L"Scroll page vertically" },
         { L"Middle Drag / Space",   L"Smooth pan / drag document" },
         { L"H",                     L"Hand Tool (toggle drag pan)" },
@@ -2038,7 +2039,7 @@ void AboutOverlayView::Render(
         ctx->DrawText(titleStr, (UINT32)wcslen(titleStr), res.textFormatTitle, titleRect, res.brushText);
     }
 
-    // Version pill badge (e.g. "v2.8.0") - positioned right after title
+    // Version pill badge (e.g. "v2.9.0") - positioned right after title
     float pillLeft = card.left + 114.0f;
     float pillTop = card.top + 19.0f;
     float pillRight = pillLeft + 58.0f;
@@ -2048,7 +2049,7 @@ void AboutOverlayView::Render(
         ctx->FillRoundedRectangle(D2D1::RoundedRect(pillRect, 4.0f, 4.0f), res.brushSuccess);
     }
     if (res.textFormatBtn && res.brushText) {
-        std::wstring verStr = info.version.empty() ? L"v2.8.0" : info.version;
+        std::wstring verStr = info.version.empty() ? L"v2.9.0" : info.version;
         ctx->DrawText(verStr.c_str(), (UINT32)verStr.length(), res.textFormatBtn, pillRect, res.brushText);
     }
 
@@ -2773,6 +2774,441 @@ void PrintPreviewView::Render(
             }
         }
     }
+}
+
+// =========================================================================
+// 15. Unified Navigation Drawer View (Thumbnails | Bookmarks | Saved)
+// =========================================================================
+
+void BookmarkPaneView::Render(
+    ID2D1DeviceContext* ctx,
+    IDWriteFactory* dwriteFactory,
+    const BookmarkPaneRenderInfo& info,
+    float dipWidth,
+    float dipHeight,
+    const BookmarkPaneResources& res
+) {
+    if (!ctx || !info.visible) return;
+
+    D2D1_RECT_F drawer = BookmarkPaneLayout::GetDrawerRect(dipWidth, dipHeight, info.topOffset);
+    float drawerW = drawer.right - drawer.left;
+    if (drawerW < 100.0f || drawer.bottom <= drawer.top) return;
+
+    // 1. Subtle right-side drop shadow
+    if (res.brushShadow) {
+        ctx->FillRectangle(
+            D2D1::RectF(drawer.right, drawer.top, drawer.right + 6.0f, drawer.bottom),
+            res.brushShadow
+        );
+    }
+
+    // 2. Drawer background & right border
+    if (res.brushBg) {
+        ctx->FillRectangle(drawer, res.brushBg);
+    }
+    if (res.brushBorder) {
+        ctx->DrawLine(
+            D2D1::Point2F(drawer.right - 0.5f, drawer.top),
+            D2D1::Point2F(drawer.right - 0.5f, drawer.bottom),
+            res.brushBorder,
+            1.0f
+        );
+    }
+
+    // 3. Header: dynamic title + count + close [×] button
+    D2D1_RECT_F header = BookmarkPaneLayout::GetHeaderRect(drawer);
+    D2D1_RECT_F closeRect = BookmarkPaneLayout::GetCloseBtnRect(drawer);
+
+    std::wstring title;
+    if (info.activeTab == BookmarkPaneTab::Thumbnails) {
+        title = L"Thumbnails";
+        if (info.totalPages > 0) title += L" (" + std::to_wstring(info.totalPages) + L")";
+    } else if (info.activeTab == BookmarkPaneTab::Saved) {
+        title = L"Saved";
+        if (info.pItems && !info.pItems->empty()) title += L" (" + std::to_wstring(info.pItems->size()) + L")";
+    } else {
+        title = L"Bookmarks";
+        if (info.pItems && !info.pItems->empty()) title += L" (" + std::to_wstring(info.pItems->size()) + L")";
+    }
+
+    if (res.textFormatTitle && res.brushText) {
+        D2D1_RECT_F titleRect = D2D1::RectF(header.left + 14.0f, header.top, closeRect.left - 6.0f, header.bottom);
+        ctx->DrawText(title.c_str(), (UINT32)title.length(), res.textFormatTitle, titleRect, res.brushText, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    }
+
+    if (info.hoveredClose && res.brushCloseHover) {
+        ctx->FillRoundedRectangle(D2D1::RoundedRect(closeRect, 4.0f, 4.0f), res.brushCloseHover);
+    }
+    if (res.textFormatClose) {
+        const wchar_t* closeGlyph = L"\x00D7";
+        ctx->DrawText(
+            closeGlyph,
+            1,
+            res.textFormatClose,
+            closeRect,
+            info.hoveredClose ? res.brushText : res.brushTextDim
+        );
+    }
+
+    // 4. Segmented 3-tab switcher (Thumbnails | Bookmarks | Saved)
+    if (info.showTabSwitcher) {
+        static const wchar_t* kTabLabels[3] = { L"Thumbnails", L"Bookmarks", L"Saved" };
+        D2D1_RECT_F tabBar = BookmarkPaneLayout::GetTabBarRect(drawer);
+        if (res.brushBorder) {
+            ctx->DrawLine(
+                D2D1::Point2F(tabBar.left, tabBar.top + 0.5f),
+                D2D1::Point2F(tabBar.right, tabBar.top + 0.5f),
+                res.brushBorder,
+                1.0f
+            );
+        }
+
+        int activeTabIdx = static_cast<int>(info.activeTab);
+        for (int i = 0; i < 3; ++i) {
+            D2D1_RECT_F tabR = BookmarkPaneLayout::GetTabRect(drawer, i);
+            D2D1_ROUNDED_RECT rTab = D2D1::RoundedRect(tabR, 4.0f, 4.0f);
+            bool isActiveTab = (i == activeTabIdx);
+            bool isHoveredTab = (i == info.hoveredTab);
+
+            if (isActiveTab && res.brushTabPillActive) {
+                ctx->FillRoundedRectangle(rTab, res.brushTabPillActive);
+                if (res.brushAccent) {
+                    ctx->DrawRoundedRectangle(rTab, res.brushAccent, 1.0f);
+                }
+            } else if (isHoveredTab && res.brushHoverBg) {
+                ctx->FillRoundedRectangle(rTab, res.brushHoverBg);
+            }
+
+            IDWriteTextFormat* tf = res.textFormatTabPill ? res.textFormatTabPill : res.textFormatPageNum;
+            if (tf) {
+                ctx->DrawText(
+                    kTabLabels[i],
+                    (UINT32)wcslen(kTabLabels[i]),
+                    tf,
+                    tabR,
+                    (isActiveTab || isHoveredTab) ? res.brushText : res.brushTextDim
+                );
+            }
+        }
+    }
+
+    bool hasSavedAction = (info.activeTab == BookmarkPaneTab::Saved);
+    if (res.brushBorder) {
+        float dividerY = drawer.top + BookmarkPaneLayout::HEADER_HEIGHT + (info.showTabSwitcher ? BookmarkPaneLayout::TAB_BAR_HEIGHT : 0.0f) + 0.5f;
+        ctx->DrawLine(D2D1::Point2F(drawer.left, dividerY), D2D1::Point2F(drawer.right - 1.0f, dividerY), res.brushBorder, 1.0f);
+    }
+
+    // Optional Saved tab action bar: "+ Bookmark Page N"
+    if (hasSavedAction) {
+        D2D1_RECT_F btnR = BookmarkPaneLayout::GetAddSavedBtnRect(drawer);
+        D2D1_ROUNDED_RECT rBtn = D2D1::RoundedRect(btnR, 5.0f, 5.0f);
+        ID2D1SolidColorBrush* fill = info.hoveredAddSaved ? res.brushPrimaryBtnHover : res.brushPrimaryBtn;
+        if (fill) {
+            ctx->FillRoundedRectangle(rBtn, fill);
+        }
+        IDWriteTextFormat* tf = res.textFormatTabPill ? res.textFormatTabPill : res.textFormatItem;
+        if (tf && res.brushText) {
+            std::wstring btnLabel = L"+ Bookmark Page " + std::to_wstring(info.currentPage + 1);
+            ctx->DrawText(btnLabel.c_str(), (UINT32)btnLabel.length(), tf, btnR, res.brushText);
+        }
+        if (res.brushBorder) {
+            float actionBottom = drawer.top + BookmarkPaneLayout::HEADER_HEIGHT + (info.showTabSwitcher ? BookmarkPaneLayout::TAB_BAR_HEIGHT : 0.0f) + BookmarkPaneLayout::SAVED_ACTION_HEIGHT + 0.5f;
+            ctx->DrawLine(D2D1::Point2F(drawer.left, actionBottom), D2D1::Point2F(drawer.right - 1.0f, actionBottom), res.brushBorder, 1.0f);
+        }
+    }
+
+    D2D1_RECT_F listRect = BookmarkPaneLayout::GetListRect(drawer, info.showTabSwitcher, hasSavedAction);
+    float listH = listRect.bottom - listRect.top;
+    if (listH <= 10.0f) return;
+
+    auto drawScrollbarThumb = [&](float contentH) {
+        if (contentH <= listH || !res.brushScrollThumb) return;
+        float ratio = (std::min)(1.0f, listH / contentH);
+        float thumbH = (std::max)(24.0f, listH * ratio);
+        float maxScroll = (std::max)(1.0f, contentH - listH);
+        float thumbTop = listRect.top + (info.scrollY / maxScroll) * (listH - thumbH);
+        float sbLeft = listRect.right - BookmarkPaneLayout::SCROLLBAR_WIDTH - 2.0f;
+        D2D1_RECT_F thumbRect = D2D1::RectF(sbLeft, thumbTop + 2.0f, sbLeft + BookmarkPaneLayout::SCROLLBAR_WIDTH, thumbTop + thumbH - 2.0f);
+        ctx->FillRoundedRectangle(D2D1::RoundedRect(thumbRect, 3.0f, 3.0f), res.brushScrollThumb);
+    };
+
+    Microsoft::WRL::ComPtr<IDWriteInlineObject> ellipsisSign;
+    if (dwriteFactory && res.textFormatItem) {
+        dwriteFactory->CreateEllipsisTrimmingSign(res.textFormatItem, &ellipsisSign);
+    }
+    auto drawTrimmedTitle = [&](const std::wstring& text, float left, float top, float right, float bottom, ID2D1SolidColorBrush* brush) {
+        if (!res.textFormatItem || !brush || text.empty()) return;
+        float maxTextW = right - left;
+        if (dwriteFactory && ellipsisSign && maxTextW > 10.0f) {
+            Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
+            if (SUCCEEDED(dwriteFactory->CreateTextLayout(
+                    text.c_str(),
+                    (UINT32)text.length(),
+                    res.textFormatItem,
+                    maxTextW,
+                    BookmarkPaneLayout::ROW_HEIGHT,
+                    &layout)) && layout) {
+                layout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                layout->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                layout->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                DWRITE_TRIMMING trimming = { DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0 };
+                layout->SetTrimming(&trimming, ellipsisSign.Get());
+                ctx->DrawTextLayout(D2D1::Point2F(left, top), layout.Get(), brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
+        } else {
+            D2D1_RECT_F txtR = D2D1::RectF(left, top, right, bottom);
+            ctx->DrawText(text.c_str(), (UINT32)text.length(), res.textFormatItem, txtR, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
+    };
+
+    // 5A. Thumbnails Tab
+    if (info.activeTab == BookmarkPaneTab::Thumbnails) {
+        if (info.totalPages == 0) {
+            if (res.textFormatEmpty && res.brushTextDim) {
+                D2D1_RECT_F msgRect = D2D1::RectF(listRect.left + 18.0f, listRect.top + 24.0f, listRect.right - 18.0f, listRect.bottom - 24.0f);
+                const wchar_t* msg = L"No pages available";
+                ctx->DrawText(msg, (UINT32)wcslen(msg), res.textFormatEmpty, msgRect, res.brushTextDim);
+            }
+            return;
+        }
+
+        float contentH = static_cast<float>(info.totalPages) * BookmarkPaneLayout::THUMB_CELL_HEIGHT;
+        ctx->PushAxisAlignedClip(listRect, D2D1_ANTIALIAS_MODE_ALIASED);
+
+        for (const auto& slot : info.visibleThumbs) {
+            D2D1_RECT_F cellRect = BookmarkPaneLayout::GetThumbCellRect(listRect, slot.pageIndex, info.scrollY);
+            if (cellRect.bottom < listRect.top || cellRect.top > listRect.bottom) continue;
+
+            D2D1_SIZE_F effSize = RotationUtils::GetRotatedSize(slot.intrinsicSize, slot.rotationTurns);
+            D2D1_RECT_F paperRect = BookmarkPaneLayout::GetThumbPaperRect(cellRect, effSize);
+            bool isCurrent = (slot.pageIndex == info.currentPage);
+            bool isHovered = (static_cast<int>(slot.pageIndex) == info.hoveredVisibleRow);
+
+            // Subtle hover backdrop inside cell
+            if (isHovered && res.brushHoverBg) {
+                D2D1_RECT_F hovR = D2D1::RectF(cellRect.left + 10.0f, cellRect.top + 2.0f, cellRect.right - 10.0f, cellRect.bottom - 2.0f);
+                ctx->FillRoundedRectangle(D2D1::RoundedRect(hovR, 6.0f, 6.0f), res.brushHoverBg);
+            }
+
+            // Drop shadow behind paper preview
+            if (res.brushShadow) {
+                ctx->FillRectangle(
+                    D2D1::RectF(paperRect.left + 3.0f, paperRect.top + 3.0f, paperRect.right + 3.0f, paperRect.bottom + 3.0f),
+                    res.brushShadow
+                );
+            }
+
+            // Paper fill (theme-matched placeholder)
+            if (res.brushPaper) {
+                ctx->FillRectangle(paperRect, res.brushPaper);
+            }
+
+            // Cached GPU thumbnail bitmap with live rotation + page theme filter
+            if (slot.pBitmap && effSize.width > 1.0f && effSize.height > 1.0f) {
+                float drawW = paperRect.right - paperRect.left;
+                float scale = drawW / effSize.width;
+                float intrW = slot.intrinsicSize.width * scale;
+                float intrH = slot.intrinsicSize.height * scale;
+
+                D2D1_MATRIX_3X2_F savedXf;
+                ctx->GetTransform(&savedXf);
+                D2D1_MATRIX_3X2_F rotXf = RotationUtils::BuildPageDisplayMatrix(slot.rotationTurns, intrW, intrH, paperRect.left, paperRect.top);
+                ctx->SetTransform(rotXf * savedXf);
+
+                D2D1_RECT_F intrRect = D2D1::RectF(0.0f, 0.0f, intrW, intrH);
+                if (res.pageTheme != PageTheme::Original && res.colorMatrixEffect) {
+                    D2D1_MATRIX_5X4_F matrix = (res.pageTheme == PageTheme::Night)
+                        ? D2D1::Matrix5x4F(-0.82f, 0.0f, 0.0f, 0.0f, 0.0f, -0.81f, 0.0f, 0.0f, 0.0f, 0.0f, -0.81f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.93f, 0.93f, 0.95f, 0.0f)
+                        : D2D1::Matrix5x4F(0.96f, 0.0f, 0.0f, 0.0f, 0.0f, 0.91f, 0.0f, 0.0f, 0.0f, 0.0f, 0.81f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+                    res.colorMatrixEffect->SetInput(0, slot.pBitmap);
+                    res.colorMatrixEffect->SetValue(D2D1_COLORMATRIX_PROP_COLOR_MATRIX, matrix);
+                    D2D1_SIZE_F bmpSz = slot.pBitmap->GetSize();
+                    if (bmpSz.width > 0.0f && bmpSz.height > 0.0f) {
+                        D2D1_MATRIX_3X2_F scaleXf = D2D1::Matrix3x2F::Scale(intrW / bmpSz.width, intrH / bmpSz.height);
+                        ctx->SetTransform(scaleXf * rotXf * savedXf);
+                        ctx->DrawImage(res.colorMatrixEffect, D2D1::Point2F(0.0f, 0.0f));
+                    } else {
+                        ctx->DrawBitmap(slot.pBitmap, intrRect);
+                    }
+                } else {
+                    ctx->DrawBitmap(slot.pBitmap, intrRect);
+                }
+
+                ctx->SetTransform(savedXf);
+            }
+
+            // Crisp border (accent highlight on active page)
+            ID2D1SolidColorBrush* borderBrush = isCurrent ? res.brushAccent : (isHovered ? res.brushTextDim : res.brushBorder);
+            float borderW = isCurrent ? 2.0f : 1.0f;
+            if (borderBrush) {
+                ctx->DrawRectangle(paperRect, borderBrush, borderW);
+            }
+
+            // Centered 1-based page number caption
+            if (res.textFormatPageNum) {
+                std::wstring pageLabel = std::to_wstring(slot.pageIndex + 1);
+                D2D1_RECT_F capRect = D2D1::RectF(cellRect.left, paperRect.bottom + 2.0f, cellRect.right, cellRect.bottom - 2.0f);
+                ID2D1SolidColorBrush* capBrush = isCurrent ? res.brushAccent : (isHovered ? res.brushText : res.brushTextDim);
+                if (capBrush) {
+                    ctx->DrawText(pageLabel.c_str(), (UINT32)pageLabel.length(), res.textFormatPageNum, capRect, capBrush);
+                }
+            }
+        }
+
+        ctx->PopAxisAlignedClip();
+        drawScrollbarThumb(contentH);
+        return;
+    }
+
+    // 5B. Bookmarks (Contents) Empty / Encrypted States
+    if (info.activeTab == BookmarkPaneTab::Contents && info.isEncryptedUnavailable) {
+        if (res.textFormatEmpty && res.brushTextDim) {
+            D2D1_RECT_F msgRect = D2D1::RectF(listRect.left + 18.0f, listRect.top + 24.0f, listRect.right - 18.0f, listRect.bottom - 24.0f);
+            const wchar_t* msg = L"Bookmarks unavailable for encrypted PDFs.\n\nSave a decrypted copy (Ctrl+S) to view outlines.";
+            ctx->DrawText(msg, (UINT32)wcslen(msg), res.textFormatEmpty, msgRect, res.brushTextDim);
+        }
+        return;
+    }
+
+    if (info.activeTab == BookmarkPaneTab::Saved) {
+        if (!info.pItems || info.pItems->empty()) {
+            if (res.textFormatEmpty && res.brushTextDim) {
+                D2D1_RECT_F msgRect = D2D1::RectF(listRect.left + 18.0f, listRect.top + 24.0f, listRect.right - 18.0f, listRect.bottom - 24.0f);
+                const wchar_t* msg = L"No saved bookmarks yet.\n\nClick \"+ Bookmark Page\" above to save your place.";
+                ctx->DrawText(msg, (UINT32)wcslen(msg), res.textFormatEmpty, msgRect, res.brushTextDim);
+            }
+            return;
+        }
+
+        const auto& items = *info.pItems;
+        float contentH = static_cast<float>(items.size()) * BookmarkPaneLayout::ROW_HEIGHT;
+        bool hasScrollbar = (contentH > listH);
+        float rightPad = hasScrollbar ? (BookmarkPaneLayout::SCROLLBAR_WIDTH + 6.0f) : 6.0f;
+
+        ctx->PushAxisAlignedClip(listRect, D2D1_ANTIALIAS_MODE_ALIASED);
+
+        size_t firstRow = static_cast<size_t>((std::max)(0.0f, info.scrollY) / BookmarkPaneLayout::ROW_HEIGHT);
+        size_t lastRow = static_cast<size_t>(((std::max)(0.0f, info.scrollY) + listH) / BookmarkPaneLayout::ROW_HEIGHT) + 1;
+        if (lastRow > items.size()) lastRow = items.size();
+
+        for (size_t i = firstRow; i < lastRow; ++i) {
+            const BookmarkEntry& item = items[i];
+            D2D1_RECT_F rowRect = BookmarkPaneLayout::GetRowRect(listRect, i, info.scrollY);
+            bool isActive = (item.targetPage == info.currentPage);
+            bool isHovered = (static_cast<int>(i) == info.hoveredVisibleRow);
+
+            if (isActive && res.brushActiveBg) {
+                ctx->FillRectangle(rowRect, res.brushActiveBg);
+            } else if (isHovered && res.brushHoverBg) {
+                ctx->FillRectangle(rowRect, res.brushHoverBg);
+            }
+            if (isActive && res.brushAccent) {
+                ctx->FillRectangle(
+                    D2D1::RectF(rowRect.left, rowRect.top + 3.0f, rowRect.left + 3.0f, rowRect.bottom - 3.0f),
+                    res.brushAccent
+                );
+            }
+
+            D2D1_RECT_F delRect = BookmarkPaneLayout::GetDeleteBtnRect(rowRect, hasScrollbar);
+            float pageRight = isHovered ? (delRect.left - 2.0f) : (rowRect.right - rightPad);
+            float pageColW = 34.0f;
+            float textLeft = rowRect.left + 12.0f;
+            float textRight = (std::max)(textLeft + 16.0f, pageRight - pageColW);
+
+            ID2D1SolidColorBrush* textBrush = (isActive || isHovered) ? res.brushText : res.brushTextDim;
+            drawTrimmedTitle(item.title, textLeft, rowRect.top, textRight, rowRect.bottom, textBrush);
+
+            if (res.textFormatPageNum && res.brushTextDim) {
+                std::wstring pStr = std::to_wstring(item.targetPage + 1);
+                D2D1_RECT_F pRect = D2D1::RectF(textRight + 2.0f, rowRect.top, pageRight, rowRect.bottom);
+                ctx->DrawText(pStr.c_str(), (UINT32)pStr.length(), res.textFormatPageNum, pRect, isActive ? res.brushText : res.brushTextDim);
+            }
+
+            if (isHovered) {
+                if (info.hoveredDeleteSaved && res.brushCloseHover) {
+                    ctx->FillRoundedRectangle(D2D1::RoundedRect(delRect, 3.0f, 3.0f), res.brushCloseHover);
+                }
+                if (res.textFormatClose) {
+                    const wchar_t* delGlyph = L"\x00D7";
+                    ctx->DrawText(delGlyph, 1, res.textFormatClose, delRect, info.hoveredDeleteSaved ? res.brushText : res.brushTextDim);
+                }
+            }
+        }
+
+        ctx->PopAxisAlignedClip();
+        drawScrollbarThumb(contentH);
+        return;
+    }
+
+    // 5C. Bookmarks (PDF Outline Contents) Tab
+    if (!info.pItems || info.pItems->empty() || !info.pVisibleIndices || info.pVisibleIndices->empty()) {
+        if (res.textFormatEmpty && res.brushTextDim) {
+            D2D1_RECT_F msgRect = D2D1::RectF(listRect.left + 18.0f, listRect.top + 24.0f, listRect.right - 18.0f, listRect.bottom - 24.0f);
+            const wchar_t* msg = L"No bookmarks in this document";
+            ctx->DrawText(msg, (UINT32)wcslen(msg), res.textFormatEmpty, msgRect, res.brushTextDim);
+        }
+        return;
+    }
+
+    const auto& items = *info.pItems;
+    const auto& vis = *info.pVisibleIndices;
+    float contentH = static_cast<float>(vis.size()) * BookmarkPaneLayout::ROW_HEIGHT;
+    bool hasScrollbar = (contentH > listH);
+    float rightPad = hasScrollbar ? (BookmarkPaneLayout::SCROLLBAR_WIDTH + 6.0f) : 8.0f;
+
+    ctx->PushAxisAlignedClip(listRect, D2D1_ANTIALIAS_MODE_ALIASED);
+
+    size_t firstRow = static_cast<size_t>((std::max)(0.0f, info.scrollY) / BookmarkPaneLayout::ROW_HEIGHT);
+    size_t lastRow = static_cast<size_t>(((std::max)(0.0f, info.scrollY) + listH) / BookmarkPaneLayout::ROW_HEIGHT) + 1;
+    if (lastRow > vis.size()) lastRow = vis.size();
+
+    for (size_t v = firstRow; v < lastRow; ++v) {
+        size_t itemIdx = vis[v];
+        if (itemIdx >= items.size()) continue;
+        const BookmarkEntry& item = items[itemIdx];
+
+        D2D1_RECT_F rowRect = BookmarkPaneLayout::GetRowRect(listRect, v, info.scrollY);
+        bool isActive = (static_cast<int>(itemIdx) == info.activeItemIndex);
+        bool isHovered = (static_cast<int>(v) == info.hoveredVisibleRow);
+
+        if (isActive && res.brushActiveBg) {
+            ctx->FillRectangle(rowRect, res.brushActiveBg);
+        } else if (isHovered && res.brushHoverBg) {
+            ctx->FillRectangle(rowRect, res.brushHoverBg);
+        }
+
+        if (isActive && res.brushAccent) {
+            ctx->FillRectangle(
+                D2D1::RectF(rowRect.left, rowRect.top + 3.0f, rowRect.left + 3.0f, rowRect.bottom - 3.0f),
+                res.brushAccent
+            );
+        }
+
+        D2D1_RECT_F chevRect = BookmarkPaneLayout::GetChevronRect(rowRect, item.depth);
+        if (item.hasChildren && res.textFormatPageNum) {
+            const wchar_t* chevGlyph = item.expanded ? L"\x25BE" : L"\x25B8";
+            ID2D1SolidColorBrush* chevBrush = (isHovered && info.hoveredChevron) ? res.brushText : res.brushTextDim;
+            if (chevBrush) {
+                ctx->DrawText(chevGlyph, 1, res.textFormatPageNum, chevRect, chevBrush);
+            }
+        }
+
+        float pageColW = item.hasValidTarget ? 38.0f : 0.0f;
+        float textLeft = chevRect.right + 2.0f;
+        float textRight = (std::max)(textLeft + 16.0f, rowRect.right - rightPad - pageColW);
+
+        ID2D1SolidColorBrush* textBrush = (isActive || isHovered || item.hasValidTarget) ? res.brushText : res.brushTextDim;
+        drawTrimmedTitle(item.title, textLeft, rowRect.top, textRight, rowRect.bottom, textBrush);
+
+        if (item.hasValidTarget && res.textFormatPageNum && res.brushTextDim) {
+            std::wstring pStr = std::to_wstring(item.targetPage + 1);
+            D2D1_RECT_F pRect = D2D1::RectF(textRight + 4.0f, rowRect.top, rowRect.right - rightPad, rowRect.bottom);
+            ctx->DrawText(pStr.c_str(), (UINT32)pStr.length(), res.textFormatPageNum, pRect, isActive ? res.brushText : res.brushTextDim);
+        }
+    }
+
+    ctx->PopAxisAlignedClip();
+    drawScrollbarThumb(contentH);
 }
 
 } // namespace UIViews

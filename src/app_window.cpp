@@ -409,6 +409,39 @@ LRESULT AppWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             m_hudToastTime = 0;
             m_hudToastText.clear();
             Render();
+        } else if (wParam == 4) {
+            // Thumbnail scroll debounce settled -> begin 1-per-frame incremental rasterization
+            KillTimer(m_hwnd, 4);
+            m_thumbScrollDebouncing = false;
+            if (m_bookmarkController.IsOpen() && m_bookmarkController.GetActiveTab() == BookmarkPaneTab::Thumbnails) {
+                SetTimer(m_hwnd, 5, 16, nullptr);
+                Render();
+            }
+        } else if (wParam == 5) {
+            // Incremental thumbnail rasterization tick (at most 1 visible uncached page per frame)
+            auto* pTab = GetActiveTab();
+            if (!m_bookmarkController.IsOpen() || m_bookmarkController.GetActiveTab() != BookmarkPaneTab::Thumbnails ||
+                !pTab || !pTab->document.IsLoaded() || m_thumbScrollDebouncing) {
+                KillTimer(m_hwnd, 5);
+            } else {
+                float dipScaleT = 96.0f / (m_renderer.GetDpi() > 0.0f ? m_renderer.GetDpi() : 96.0f);
+                float dipHT = (float)m_renderer.GetHeight() * dipScaleT;
+                uint32_t firstV = 0, lastV = 0;
+                m_bookmarkController.GetVisibleThumbnailRange(pTab->document.GetPageCount(), dipHT, GetTopOffset(), firstV, lastV);
+                uintptr_t docId = reinterpret_cast<uintptr_t>(winrt::get_abi(pTab->document.GetDoc()));
+                bool hasUncached = false;
+                for (uint32_t p = firstV; p < lastV; ++p) {
+                    if (!m_renderer.HasCachedThumbnail(docId, p)) {
+                        hasUncached = true;
+                        break;
+                    }
+                }
+                if (!hasUncached) {
+                    KillTimer(m_hwnd, 5);
+                } else {
+                    Render();
+                }
+            }
         }
         return 0;
     }
@@ -602,6 +635,7 @@ LRESULT AppWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         break;
 
     case WM_DESTROY:
+        StopThumbnailTimers();
         PersistOpenTabsState();
         m_sessionPersisted = true;
         m_renderer.Cleanup();
@@ -632,6 +666,26 @@ LRESULT AppWindow::HandleMouseEvent(UINT msg, WPARAM wParam, LPARAM lParam) {
         }
         if (m_showProperties || m_showOptions || m_showAbout) return 0;
         if (m_isDraggingScrollbar) return 0;
+        if (m_bookmarkController.IsOpen()) {
+            POINT ptBm = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+            ScreenToClient(m_hwnd, &ptBm);
+            float dipScaleBm = 96.0f / (m_renderer.GetDpi() > 0.0f ? m_renderer.GetDpi() : 96.0f);
+            float dipWBm = (float)m_renderer.GetWidth() * dipScaleBm;
+            float dipHBm = (float)m_renderer.GetHeight() * dipScaleBm;
+            auto* pTabBm = GetActiveTab();
+            uint32_t totalBm = (pTabBm && pTabBm->document.IsLoaded()) ? pTabBm->document.GetPageCount() : 0;
+            size_t savedBm = pTabBm ? pTabBm->userBookmarks.size() : 0;
+            int bmRow = -1;
+            if (m_bookmarkController.HitTest(D2D1::Point2F((float)ptBm.x * dipScaleBm, (float)ptBm.y * dipScaleBm), dipWBm, dipHBm, GetTopOffset(), totalBm, savedBm, bmRow) != BM_HIT_OUTSIDE) {
+                short deltaBm = GET_WHEEL_DELTA_WPARAM(wParam);
+                m_bookmarkController.Scroll(-(float)deltaBm * 0.6f, dipHBm, GetTopOffset(), totalBm, savedBm);
+                if (m_bookmarkController.GetActiveTab() == BookmarkPaneTab::Thumbnails) {
+                    ScheduleThumbnailWork(true);
+                }
+                Render();
+                return 0;
+            }
+        }
         auto* pTab = GetActiveTab();
         if (!pTab || !pTab->document.IsLoaded()) return 0;
 
@@ -663,6 +717,20 @@ LRESULT AppWindow::HandleMouseEvent(UINT msg, WPARAM wParam, LPARAM lParam) {
         if (m_printPreviewController.IsOpen()) return 0;
         if (m_showProperties || m_showOptions || m_showAbout) return 0;
         if (m_isDraggingScrollbar) return 0;
+        if (m_bookmarkController.IsOpen()) {
+            POINT ptBm = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+            ScreenToClient(m_hwnd, &ptBm);
+            float dipScaleBm = 96.0f / (m_renderer.GetDpi() > 0.0f ? m_renderer.GetDpi() : 96.0f);
+            float dipWBm = (float)m_renderer.GetWidth() * dipScaleBm;
+            float dipHBm = (float)m_renderer.GetHeight() * dipScaleBm;
+            auto* pTabBm = GetActiveTab();
+            uint32_t totalBm = (pTabBm && pTabBm->document.IsLoaded()) ? pTabBm->document.GetPageCount() : 0;
+            size_t savedBm = pTabBm ? pTabBm->userBookmarks.size() : 0;
+            int bmRow = -1;
+            if (m_bookmarkController.HitTest(D2D1::Point2F((float)ptBm.x * dipScaleBm, (float)ptBm.y * dipScaleBm), dipWBm, dipHBm, GetTopOffset(), totalBm, savedBm, bmRow) != BM_HIT_OUTSIDE) {
+                return 0;
+            }
+        }
         auto* pTab = GetActiveTab();
         if (!pTab || !pTab->document.IsLoaded()) return 0;
 
@@ -764,6 +832,71 @@ LRESULT AppWindow::HandleMouseEvent(UINT msg, WPARAM wParam, LPARAM lParam) {
                 return 0;
             } else if (hit == 999) {
                 // Clicked inside card body - do nothing, swallow click
+                return 0;
+            }
+        }
+
+        // 3b. Non-modal Unified Navigation Overlay Drawer (Thumbnails | Bookmarks | Saved)
+        if (m_bookmarkController.IsOpen()) {
+            float dipH = (float)m_renderer.GetHeight() * dipScale;
+            float dipW = (float)m_renderer.GetWidth() * dipScale;
+            auto* pTabBm = GetActiveTab();
+            uint32_t totalBm = (pTabBm && pTabBm->document.IsLoaded()) ? pTabBm->document.GetPageCount() : 0;
+            size_t savedBm = pTabBm ? pTabBm->userBookmarks.size() : 0;
+            int hitIdx = -1;
+            BookmarkHitId bmHit = m_bookmarkController.HitTest(D2D1::Point2F(dipX, dipY), dipW, dipH, topOffset, totalBm, savedBm, hitIdx);
+            if (bmHit != BM_HIT_OUTSIDE) {
+                if (msg == WM_LBUTTONDOWN) {
+                    if (bmHit == BM_HIT_CLOSE_BTN) {
+                        CloseBookmarkPane();
+                    } else if (bmHit == BM_HIT_TAB_THUMBNAILS) {
+                        SwitchBookmarkPaneTab(BookmarkPaneTab::Thumbnails);
+                    } else if (bmHit == BM_HIT_TAB_CONTENTS) {
+                        SwitchBookmarkPaneTab(BookmarkPaneTab::Contents);
+                    } else if (bmHit == BM_HIT_TAB_SAVED) {
+                        SwitchBookmarkPaneTab(BookmarkPaneTab::Saved);
+                    } else if (bmHit == BM_HIT_ADD_SAVED_BTN) {
+                        AddOrToggleCurrentPageBookmark(false);
+                    } else if (bmHit == BM_HIT_DELETE_SAVED_BTN && hitIdx >= 0) {
+                        DeleteSavedBookmark(static_cast<size_t>(hitIdx));
+                    } else if (bmHit == BM_HIT_THUMB_ITEM && hitIdx >= 0 && pTabBm && pTabBm->document.IsLoaded()) {
+                        uint32_t targetPg = static_cast<uint32_t>(hitIdx);
+                        if (targetPg < totalBm) {
+                            ClearHoveredLink();
+                            PushNavHistory(pTabBm);
+                            pTabBm->navForwardStack.clear();
+                            GoToPage(targetPg);
+                            Render();
+                        }
+                    } else if (bmHit == BM_HIT_ROW && hitIdx >= 0 && pTabBm) {
+                        if (m_bookmarkController.GetActiveTab() == BookmarkPaneTab::Saved) {
+                            if (static_cast<size_t>(hitIdx) < pTabBm->userBookmarks.size()) {
+                                ActivateBookmark(pTabBm->userBookmarks[static_cast<size_t>(hitIdx)]);
+                            }
+                        } else {
+                            const auto& vis = m_bookmarkController.GetVisibleIndices();
+                            if (static_cast<size_t>(hitIdx) < vis.size()) {
+                                size_t itemIdx = vis[static_cast<size_t>(hitIdx)];
+                                if (itemIdx < pTabBm->outlineBookmarks.size()) {
+                                    D2D1_RECT_F drawer = BookmarkPaneLayout::GetDrawerRect(dipW, dipH, topOffset);
+                                    D2D1_RECT_F listRect = BookmarkPaneLayout::GetListRect(drawer, true, false);
+                                    D2D1_RECT_F rowRect = BookmarkPaneLayout::GetRowRect(listRect, static_cast<size_t>(hitIdx), m_bookmarkController.GetScrollY());
+                                    auto& item = pTabBm->outlineBookmarks[itemIdx];
+                                    bool hitChevron = item.hasChildren && DpiUtils::PointInRect(dipX, dipY, BookmarkPaneLayout::GetChevronRect(rowRect, item.depth));
+                                    if (hitChevron) {
+                                        m_bookmarkController.ToggleExpand(itemIdx, pTabBm->outlineBookmarks, dipH, topOffset);
+                                        Render();
+                                    } else if (item.hasValidTarget) {
+                                        ActivateBookmark(item);
+                                    } else if (item.hasChildren) {
+                                        m_bookmarkController.ToggleExpand(itemIdx, pTabBm->outlineBookmarks, dipH, topOffset);
+                                        Render();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 return 0;
             }
         }
@@ -1178,6 +1311,57 @@ LRESULT AppWindow::HandleMouseEvent(UINT msg, WPARAM wParam, LPARAM lParam) {
         }
 
         // 6. Idle Hover Cursor Management
+        if (m_bookmarkController.IsOpen()) {
+            float dipH = (float)m_renderer.GetHeight() * dipScale;
+            uint32_t totalBm = (pTab && pTab->document.IsLoaded()) ? pTab->document.GetPageCount() : 0;
+            size_t savedBm = pTab ? pTab->userBookmarks.size() : 0;
+            int hitIdx = -1;
+            BookmarkHitId bmHit = m_bookmarkController.HitTest(D2D1::Point2F(dipX, dipY), dipW, dipH, topOffset, totalBm, savedBm, hitIdx);
+            if (bmHit != BM_HIT_OUTSIDE) {
+                bool isChev = false;
+                bool isClose = (bmHit == BM_HIT_CLOSE_BTN);
+                int hovTab = -1;
+                if (bmHit == BM_HIT_TAB_THUMBNAILS) hovTab = 0;
+                else if (bmHit == BM_HIT_TAB_CONTENTS) hovTab = 1;
+                else if (bmHit == BM_HIT_TAB_SAVED) hovTab = 2;
+                bool hovAdd = (bmHit == BM_HIT_ADD_SAVED_BTN);
+                bool hovDel = (bmHit == BM_HIT_DELETE_SAVED_BTN);
+                bool clickable = isClose || hovTab >= 0 || hovAdd || hovDel || (bmHit == BM_HIT_THUMB_ITEM);
+                int hovRow = (bmHit == BM_HIT_ROW || bmHit == BM_HIT_DELETE_SAVED_BTN || bmHit == BM_HIT_THUMB_ITEM) ? hitIdx : -1;
+
+                if (bmHit == BM_HIT_ROW && hitIdx >= 0 && pTab) {
+                    if (m_bookmarkController.GetActiveTab() == BookmarkPaneTab::Saved) {
+                        clickable = true;
+                    } else {
+                        const auto& vis = m_bookmarkController.GetVisibleIndices();
+                        if (static_cast<size_t>(hitIdx) < vis.size()) {
+                            size_t itemIdx = vis[static_cast<size_t>(hitIdx)];
+                            if (itemIdx < pTab->outlineBookmarks.size()) {
+                                D2D1_RECT_F drawer = BookmarkPaneLayout::GetDrawerRect(dipW, dipH, topOffset);
+                                D2D1_RECT_F listRect = BookmarkPaneLayout::GetListRect(drawer, true, false);
+                                D2D1_RECT_F rowRect = BookmarkPaneLayout::GetRowRect(listRect, static_cast<size_t>(hitIdx), m_bookmarkController.GetScrollY());
+                                const auto& item = pTab->outlineBookmarks[itemIdx];
+                                isChev = item.hasChildren && DpiUtils::PointInRect(dipX, dipY, BookmarkPaneLayout::GetChevronRect(rowRect, item.depth));
+                                clickable = isChev || item.hasValidTarget || item.hasChildren;
+                            }
+                        }
+                    }
+                }
+                if (m_hasHoveredLink) {
+                    ClearHoveredLink();
+                }
+                bool hoverChanged = m_bookmarkController.SetHover(hovRow, isChev, isClose, hovTab, hovAdd, hovDel);
+                SetCursor(clickable ? m_cursorHand : m_cursorArrow);
+                if (hoverChanged) {
+                    Render();
+                }
+                return 0;
+            } else if (m_bookmarkController.HasHover()) {
+                m_bookmarkController.ClearHover();
+                Render();
+            }
+        }
+
         if (pTab && pTab->document.IsLoaded() && dipY >= topOffset) {
             bool isSpaceDown = (GetKeyState(VK_SPACE) & 0x8000) != 0;
             if (isSpaceDown) {
@@ -1308,6 +1492,17 @@ LRESULT AppWindow::HandleMouseEvent(UINT msg, WPARAM wParam, LPARAM lParam) {
         float dipY = (float)pt.y * dipScale;
         if (m_tabController.HasMultipleTabs() && dipY < topOffset) {
             return 0;
+        }
+        if (m_bookmarkController.IsOpen()) {
+            float dipW = (float)m_renderer.GetWidth() * dipScale;
+            float dipH = (float)m_renderer.GetHeight() * dipScale;
+            auto* pTabBm = GetActiveTab();
+            uint32_t totalBm = (pTabBm && pTabBm->document.IsLoaded()) ? pTabBm->document.GetPageCount() : 0;
+            size_t savedBm = pTabBm ? pTabBm->userBookmarks.size() : 0;
+            int visRow = -1;
+            if (m_bookmarkController.HitTest(D2D1::Point2F((float)pt.x * dipScale, dipY), dipW, dipH, topOffset, totalBm, savedBm, visRow) != BM_HIT_OUTSIDE) {
+                return 0;
+            }
         }
 
         auto* pTab = GetActiveTab();
@@ -1832,6 +2027,15 @@ LRESULT AppWindow::HandleKeyDown(WPARAM wParam, [[maybe_unused]] LPARAM lParam) 
                 return 0;
             }
             break;
+        case 'B':
+            if (isCtrlDown && isShiftDown) {
+                ToggleBookmarkPane(BookmarkPaneTab::Thumbnails);
+                return 0;
+            } else if (isCtrlDown) {
+                ToggleBookmarkPane(BookmarkPaneTab::Contents);
+                return 0;
+            }
+            break;
         case 'I':
             if (isCtrlDown) {
                 PageTheme newTheme = m_settingsController.CyclePageTheme();
@@ -2280,6 +2484,10 @@ LRESULT AppWindow::HandleKeyDown(WPARAM wParam, [[maybe_unused]] LPARAM lParam) 
                 Render();
                 return 0;
             }
+            if (m_bookmarkController.IsOpen()) {
+                CloseBookmarkPane();
+                return 0;
+            }
             {
                 auto* pTab = GetActiveTab();
                 if (pTab && pTab->selection.HasSelection()) {
@@ -2679,6 +2887,7 @@ void AppWindow::OnActiveTabChanged() {
     if (m_searchController.IsOpen() && !m_searchController.GetQuery().empty()) {
         TriggerSearch();
     }
+    SyncBookmarksForActiveTab();
     RecalculateLayout();
     UpdateTitle();
     Render();
@@ -2701,6 +2910,8 @@ void AppWindow::CloseTab(size_t index) {
     if (m_tabController.IsEmpty()) {
         CloseSearch();
         CloseDocumentProperties();
+        StopThumbnailTimers();
+        m_bookmarkController.Close();
         UpdateTitle();
         Render();
         return;
@@ -3871,6 +4082,11 @@ bool AppWindow::ReloadOrSwitchActiveTabToFile(const std::wstring& targetPath, co
     pTab->parser = std::make_unique<PdfParser>();
     pTab->parser->Load(targetPath);
     pTab->metadataLoaded = false;
+    pTab->outlineBookmarks.clear();
+    pTab->outlineLoaded = false;
+    pTab->outlineUnavailableEncrypted = false;
+    pTab->userBookmarks.clear();
+    pTab->userBookmarksLoaded = false;
     pTab->textCache = std::make_shared<PageTextCache>();
     uint32_t totalPages = pTab->document.GetPageCount();
     pTab->textCache->pages.resize(totalPages);
@@ -3887,6 +4103,7 @@ bool AppWindow::ReloadOrSwitchActiveTabToFile(const std::wstring& targetPath, co
 
     m_recentController.AddRecentFile(targetPath, totalPages, pTab->currentPage);
     m_renderer.InvalidatePageCache();
+    SyncBookmarksForActiveTab();
     RecalculateLayout();
     UpdateTitle();
     return true;
@@ -4780,7 +4997,7 @@ void AppWindow::Render() {
     AboutOverlayRenderInfo aboutInfo;
     aboutInfo.visible = m_showAbout;
     aboutInfo.hoveredId = m_aboutHoveredId;
-    aboutInfo.version = L"v2.8.0";
+    aboutInfo.version = L"v2.9.0";
     aboutInfo.gpuAdapterName = m_renderer.GetGpuAdapterName();
     aboutInfo.dpiScale = m_renderer.GetDpi() / 96.0f;
 
@@ -4800,6 +5017,8 @@ void AppWindow::Render() {
         }
     }
     const PrintPreviewRenderInfo* pPrintPreview = m_printPreviewController.IsOpen() ? &printPreviewInfo : nullptr;
+    BookmarkPaneRenderInfo bookmarkPaneInfo = GetBookmarkPaneInfo();
+    const BookmarkPaneRenderInfo* pBookmarkPane = bookmarkPaneInfo.visible ? &bookmarkPaneInfo : nullptr;
 
     if (pTab && pTab->document.IsLoaded() && pTab->document.GetPageCount() > 0) {
         std::wstring modeStr = L"";
@@ -4891,7 +5110,8 @@ void AppWindow::Render() {
                 &linkHover,
                 &optInfo,
                 &aboutInfo,
-                pPrintPreview
+                pPrintPreview,
+                pBookmarkPane
             );
             return;
         }
@@ -4931,7 +5151,8 @@ void AppWindow::Render() {
                 &optInfo,
                 &aboutInfo,
                 pTab->GetPageRotation(pTab->currentPage),
-                pPrintPreview
+                pPrintPreview,
+                pBookmarkPane
             );
             return;
         }
@@ -4957,7 +5178,8 @@ void AppWindow::Render() {
         &linkHover,
         &optInfo,
         &aboutInfo,
-        pPrintPreview
+        pPrintPreview,
+        pBookmarkPane
     );
 }
 
@@ -4967,6 +5189,263 @@ HelpOverlayRenderInfo AppWindow::GetHelpInfo() const {
     info.activeCategory = m_helpActiveCategory;
     info.hoveredCategory = m_helpHoveredCategory;
     info.hoveredClose = m_helpHoveredClose;
+    return info;
+}
+
+void AppWindow::EnsureBookmarksLoaded(DocumentTab* pTab) {
+    if (!pTab || !pTab->document.IsLoaded() || pTab->outlineLoaded) return;
+
+    pTab->outlineBookmarks.clear();
+    pTab->outlineUnavailableEncrypted = false;
+
+    if (!pTab->parser) {
+        pTab->parser = std::make_unique<PdfParser>();
+    }
+    if (!pTab->parser->IsLoaded()) {
+        pTab->parser->Load(pTab->document.GetFilePath());
+    }
+
+    if (pTab->document.IsPasswordProtected() || (pTab->parser && pTab->parser->IsEncrypted())) {
+        pTab->outlineUnavailableEncrypted = true;
+        pTab->outlineLoaded = true;
+        return;
+    }
+
+    if (pTab->parser && pTab->parser->IsLoaded()) {
+        std::vector<PdfOutlineItem> outlines;
+        if (pTab->parser->ExtractBookmarks(outlines)) {
+            pTab->outlineBookmarks = BookmarkController::ConvertOutlines(outlines);
+        }
+    }
+    pTab->outlineLoaded = true;
+}
+
+void AppWindow::EnsureUserBookmarksLoaded(DocumentTab* pTab) {
+    if (!pTab || !pTab->document.IsLoaded() || pTab->userBookmarksLoaded) return;
+    pTab->userBookmarks = m_bookmarkController.LoadUserBookmarks(pTab->document.GetFilePath());
+    pTab->userBookmarksLoaded = true;
+}
+
+void AppWindow::AddOrToggleCurrentPageBookmark(bool toggleIfExists) {
+    auto* pTab = GetActiveTab();
+    if (!pTab || !pTab->document.IsLoaded()) return;
+
+    EnsureBookmarksLoaded(pTab);
+    EnsureUserBookmarksLoaded(pTab);
+
+    uint32_t pageIdx = pTab->currentPage;
+    if (toggleIfExists) {
+        for (size_t i = 0; i < pTab->userBookmarks.size(); ++i) {
+            if (pTab->userBookmarks[i].targetPage == pageIdx) {
+                DeleteSavedBookmark(i);
+                return;
+            }
+        }
+    }
+
+    float topDip = -1.0f;
+    if (pTab->continuousScroll && pageIdx < pTab->pageOffsets.size() && pTab->zoom > 0.0f) {
+        float rel = (pTab->scrollY - pTab->pageOffsets[pageIdx]) / pTab->zoom;
+        if (rel >= 0.0f) topDip = rel;
+    }
+
+    std::wstring defaultTitle = BookmarkController::BuildDefaultSavedTitle(pageIdx, pTab->outlineBookmarks);
+    if (BookmarkController::AddUserBookmark(pTab->userBookmarks, pageIdx, topDip, defaultTitle)) {
+        m_bookmarkController.SaveUserBookmarks(pTab->document.GetFilePath(), pTab->userBookmarks);
+        ShowToast(L"Bookmarked page " + std::to_wstring(pageIdx + 1));
+    } else {
+        ShowToast(L"Page " + std::to_wstring(pageIdx + 1) + L" already bookmarked");
+    }
+    Render();
+}
+
+void AppWindow::DeleteSavedBookmark(size_t index) {
+    auto* pTab = GetActiveTab();
+    if (!pTab || !pTab->document.IsLoaded()) return;
+
+    EnsureUserBookmarksLoaded(pTab);
+    if (BookmarkController::RemoveUserBookmark(pTab->userBookmarks, index)) {
+        m_bookmarkController.SaveUserBookmarks(pTab->document.GetFilePath(), pTab->userBookmarks);
+        float dipScale = 96.0f / (m_renderer.GetDpi() > 0.0f ? m_renderer.GetDpi() : 96.0f);
+        float dipH = (float)m_renderer.GetHeight() * dipScale;
+        m_bookmarkController.ClampScroll(dipH, GetTopOffset(), pTab->document.GetPageCount(), pTab->userBookmarks.size());
+        m_bookmarkController.ClearHover();
+        Render();
+    }
+}
+
+void AppWindow::ScheduleThumbnailWork(bool debounceScroll) {
+    if (!m_hwnd) return;
+    if (debounceScroll) {
+        m_thumbScrollDebouncing = true;
+        KillTimer(m_hwnd, 5);
+        SetTimer(m_hwnd, 4, 100, nullptr);
+    } else {
+        m_thumbScrollDebouncing = false;
+        KillTimer(m_hwnd, 4);
+        SetTimer(m_hwnd, 5, 16, nullptr);
+    }
+}
+
+void AppWindow::StopThumbnailTimers() {
+    m_thumbScrollDebouncing = false;
+    if (m_hwnd) {
+        KillTimer(m_hwnd, 4);
+        KillTimer(m_hwnd, 5);
+    }
+}
+
+void AppWindow::SyncBookmarksForActiveTab() {
+    if (!m_bookmarkController.IsOpen()) return;
+    auto* pTab = GetActiveTab();
+    if (!pTab || !pTab->document.IsLoaded()) {
+        StopThumbnailTimers();
+        m_renderer.ClearThumbnailCache();
+        m_bookmarkController.Close();
+        return;
+    }
+    EnsureBookmarksLoaded(pTab);
+    EnsureUserBookmarksLoaded(pTab);
+    m_bookmarkController.ResetAllScrolls();
+    m_bookmarkController.RebuildVisibleRows(pTab->outlineBookmarks);
+    if (m_bookmarkController.GetActiveTab() == BookmarkPaneTab::Thumbnails) {
+        float dipScale = 96.0f / (m_renderer.GetDpi() > 0.0f ? m_renderer.GetDpi() : 96.0f);
+        float dipH = (float)m_renderer.GetHeight() * dipScale;
+        m_bookmarkController.EnsurePageVisibleInThumbnails(pTab->currentPage, pTab->document.GetPageCount(), dipH, GetTopOffset());
+        ScheduleThumbnailWork(false);
+    } else {
+        StopThumbnailTimers();
+    }
+}
+
+void AppWindow::SwitchBookmarkPaneTab(BookmarkPaneTab targetTab) {
+    auto* pTab = GetActiveTab();
+    if (!pTab || !pTab->document.IsLoaded()) return;
+
+    BookmarkPaneTab prevTab = m_bookmarkController.GetActiveTab();
+    m_bookmarkController.SetActiveTab(targetTab);
+    if (targetTab == BookmarkPaneTab::Contents) {
+        EnsureBookmarksLoaded(pTab);
+        m_bookmarkController.RebuildVisibleRows(pTab->outlineBookmarks);
+    } else if (targetTab == BookmarkPaneTab::Saved) {
+        EnsureBookmarksLoaded(pTab);
+        EnsureUserBookmarksLoaded(pTab);
+    } else if (targetTab == BookmarkPaneTab::Thumbnails) {
+        float dipScale = 96.0f / (m_renderer.GetDpi() > 0.0f ? m_renderer.GetDpi() : 96.0f);
+        float dipH = (float)m_renderer.GetHeight() * dipScale;
+        m_bookmarkController.EnsurePageVisibleInThumbnails(pTab->currentPage, pTab->document.GetPageCount(), dipH, GetTopOffset());
+        ScheduleThumbnailWork(false);
+    }
+    if (prevTab == BookmarkPaneTab::Thumbnails && targetTab != BookmarkPaneTab::Thumbnails) {
+        StopThumbnailTimers();
+        m_renderer.ClearThumbnailCache();
+    }
+    Render();
+}
+
+void AppWindow::ToggleBookmarkPane(BookmarkPaneTab targetTab) {
+    if (m_bookmarkController.IsOpen() && m_bookmarkController.GetActiveTab() == targetTab) {
+        CloseBookmarkPane();
+        return;
+    }
+    auto* pTab = GetActiveTab();
+    if (!pTab || !pTab->document.IsLoaded()) {
+        return;
+    }
+    m_bookmarkController.OpenToTab(targetTab);
+    if (targetTab == BookmarkPaneTab::Contents) {
+        EnsureBookmarksLoaded(pTab);
+        m_bookmarkController.RebuildVisibleRows(pTab->outlineBookmarks);
+        StopThumbnailTimers();
+        m_renderer.ClearThumbnailCache();
+    } else if (targetTab == BookmarkPaneTab::Saved) {
+        EnsureBookmarksLoaded(pTab);
+        EnsureUserBookmarksLoaded(pTab);
+        StopThumbnailTimers();
+        m_renderer.ClearThumbnailCache();
+    } else if (targetTab == BookmarkPaneTab::Thumbnails) {
+        float dipScale = 96.0f / (m_renderer.GetDpi() > 0.0f ? m_renderer.GetDpi() : 96.0f);
+        float dipH = (float)m_renderer.GetHeight() * dipScale;
+        m_bookmarkController.EnsurePageVisibleInThumbnails(pTab->currentPage, pTab->document.GetPageCount(), dipH, GetTopOffset());
+        ScheduleThumbnailWork(false);
+    }
+    Render();
+}
+
+void AppWindow::CloseBookmarkPane() {
+    if (!m_bookmarkController.IsOpen()) return;
+    StopThumbnailTimers();
+    m_renderer.ClearThumbnailCache();
+    m_bookmarkController.Close();
+    Render();
+}
+
+void AppWindow::ActivateBookmark(const BookmarkEntry& entry) {
+    if (!entry.hasValidTarget) return;
+    auto* pTab = GetActiveTab();
+    if (!pTab || !pTab->document.IsLoaded()) return;
+
+    uint32_t count = pTab->document.GetPageCount();
+    if (entry.targetPage >= count) return;
+
+    ClearHoveredLink();
+    PushNavHistory(pTab);
+    pTab->navForwardStack.clear();
+    GoToPage(entry.targetPage);
+    if (pTab->continuousScroll && entry.targetTopDip >= 0.0f) {
+        UpdateContinuousOffsets(pTab);
+        float targetY = pTab->pageOffsets[entry.targetPage] + entry.targetTopDip * pTab->zoom;
+        float dipH = (m_renderer.GetHeight() * (96.0f / m_renderer.GetDpi())) - GetTopOffset();
+        float maxScroll = (std::max)(0.0f, GetTotalDocumentHeight(pTab) - dipH);
+        pTab->scrollY = std::clamp(targetY, 0.0f, maxScroll);
+        Render();
+    }
+}
+
+BookmarkPaneRenderInfo AppWindow::GetBookmarkPaneInfo() {
+    auto* pTab = GetActiveTab();
+    if (!m_bookmarkController.IsOpen() || !pTab || !pTab->document.IsLoaded()) {
+        return BookmarkPaneRenderInfo{};
+    }
+
+    BookmarkPaneTab activeTab = m_bookmarkController.GetActiveTab();
+    uint32_t totalPages = pTab->document.GetPageCount();
+    uintptr_t docId = reinterpret_cast<uintptr_t>(winrt::get_abi(pTab->document.GetDoc()));
+    const std::vector<BookmarkEntry>* pList = (activeTab == BookmarkPaneTab::Saved)
+        ? &pTab->userBookmarks
+        : &pTab->outlineBookmarks;
+
+    BookmarkPaneRenderInfo info = m_bookmarkController.BuildRenderInfo(
+        pList,
+        (activeTab == BookmarkPaneTab::Contents) && pTab->outlineUnavailableEncrypted,
+        pTab->currentPage,
+        totalPages,
+        docId,
+        GetTopOffset()
+    );
+
+    if (activeTab == BookmarkPaneTab::Thumbnails && totalPages > 0) {
+        float dipScale = 96.0f / (m_renderer.GetDpi() > 0.0f ? m_renderer.GetDpi() : 96.0f);
+        float dipH = (float)m_renderer.GetHeight() * dipScale;
+        uint32_t firstVis = 0, lastVis = 0;
+        m_bookmarkController.GetVisibleThumbnailRange(totalPages, dipH, GetTopOffset(), firstVis, lastVis);
+        info.visibleThumbs.reserve(lastVis - firstVis);
+        for (uint32_t p = firstVis; p < lastVis; ++p) {
+            ThumbnailSlotDescriptor slot;
+            slot.pageIndex = p;
+            slot.intrinsicSize = pTab->document.GetPageSize(p);
+            slot.rotationTurns = pTab->GetPageRotation(p);
+            info.visibleThumbs.push_back(slot);
+
+            if (!m_thumbScrollDebouncing && info.pendingThumbPageIndex == UINT32_MAX &&
+                !m_renderer.HasCachedThumbnail(docId, p)) {
+                info.pendingThumbPageIndex = p;
+                info.pendingThumbPage = pTab->document.GetPage(p);
+                info.pendingThumbIntrinsicSize = slot.intrinsicSize;
+                info.pendingThumbHasType3 = pTab->parser ? pTab->parser->PageHasType3Fonts(p) : false;
+            }
+        }
+    }
     return info;
 }
 
@@ -5413,7 +5892,7 @@ void AppWindow::ToggleAboutOverlay() {
 
 std::wstring AppWindow::BuildSystemDiagnosticsString() {
     std::wstring diag = L"--- LightPDF System Diagnostics ---\r\n";
-    diag += L"Application: LightPDF v2.8.0 (x64 Release)\r\n";
+    diag += L"Application: LightPDF v2.9.0 (x64 Release)\r\n";
     diag += L"Architecture: C++20 / Direct2D 1.1 / Direct3D 11\r\n";
     diag += L"Security: CFG (Guarded), CET Shadow Stack, DEP, ASLR\r\n";
 
@@ -6271,7 +6750,16 @@ void AppWindow::HandleContextMenu(POINT ptScreen) {
     }
 
     auto* pTab = GetActiveTab();
+    data.isBookmarksOpen = m_bookmarkController.IsOpen() && (m_bookmarkController.GetActiveTab() == BookmarkPaneTab::Contents);
+    data.isThumbnailsOpen = m_bookmarkController.IsOpen() && (m_bookmarkController.GetActiveTab() == BookmarkPaneTab::Thumbnails);
     if (pTab && pTab->document.IsLoaded()) {
+        EnsureUserBookmarksLoaded(pTab);
+        for (const auto& bm : pTab->userBookmarks) {
+            if (bm.targetPage == pTab->currentPage) {
+                data.isCurrentPageBookmarked = true;
+                break;
+            }
+        }
         data.isDocumentLoaded = true;
         data.currentPage = pTab->currentPage;
         data.totalPages = pTab->document.GetPageCount();
@@ -6285,6 +6773,16 @@ void AppWindow::HandleContextMenu(POINT ptScreen) {
             if (!data.hasScannedPages && pTab->currentPage != 0) {
                 auto firstPageText = GetOrExtractPageText(pTab, 0);
                 data.hasScannedPages = (!firstPageText || !firstPageText->hasDigitalText);
+            }
+        }
+
+        // 1b. Swallow right-clicks inside the non-modal Bookmarks overlay drawer
+        if (m_bookmarkController.IsOpen()) {
+            float dipW = (float)m_renderer.GetWidth() * dipScale;
+            float dipH = (float)m_renderer.GetHeight() * dipScale;
+            int visRow = -1;
+            if (m_bookmarkController.HitTest(D2D1::Point2F((float)ptClient.x * dipScale, dipY), dipW, dipH, topOffset, data.totalPages, pTab->userBookmarks.size(), visRow) != BM_HIT_OUTSIDE) {
+                return;
             }
         }
 
@@ -6429,6 +6927,15 @@ void AppWindow::ExecuteContextMenuCommand(UINT_PTR cmd, const ContextMenuData& d
         }
         break;
     }
+    case ID_CTX_BOOKMARKS:
+        ToggleBookmarkPane(BookmarkPaneTab::Contents);
+        break;
+    case ID_CTX_THUMBNAILS:
+        ToggleBookmarkPane(BookmarkPaneTab::Thumbnails);
+        break;
+    case ID_CTX_ADD_BOOKMARK:
+        AddOrToggleCurrentPageBookmark(true);
+        break;
     case ID_CTX_FIT_PAGE:
         SetZoomMode(ZoomMode::FitPage);
         break;

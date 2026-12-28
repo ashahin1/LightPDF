@@ -4,18 +4,18 @@
 
 <p>
   <b>An ultra-fast, minimalist, hardware-accelerated PDF viewer for Windows.</b><br>
-  <sub>1,142 KB · 159 ms cold launch · 8.7 MB RAM · Zero runtime DLLs · C++20 · Direct2D/Direct3D 11</sub>
+  <sub>1,232 KB · 159 ms cold launch · 8.7 MB RAM · Zero runtime DLLs · C++20 · Direct2D/Direct3D 11</sub>
 </p>
 
 <p>
   <a href="https://isocpp.org/"><img src="https://img.shields.io/badge/C%2B%2B-20-blue.svg?style=flat-square" alt="C++20"></a>
   <a href="https://www.microsoft.com/windows"><img src="https://img.shields.io/badge/platform-Windows_10%2F11-0078D6?style=flat-square" alt="Windows"></a>
-  <a href="https://github.com/ashahin1/LightPDF/releases"><img src="https://img.shields.io/badge/release-v2.8.0-blue?style=flat-square" alt="Release"></a>
+  <a href="https://github.com/ashahin1/LightPDF/releases"><img src="https://img.shields.io/badge/release-v2.9.0-blue?style=flat-square" alt="Release"></a>
   <a href="https://github.com/ashahin1/LightPDF/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/ashahin1/LightPDF/build.yml?branch=main&label=CI&style=flat-square" alt="CI"></a>
-  <img src="https://img.shields.io/badge/binary-1142_KB-brightgreen?style=flat-square" alt="Size">
+  <img src="https://img.shields.io/badge/binary-1232_KB-brightgreen?style=flat-square" alt="Size">
   <img src="https://img.shields.io/badge/startup-159_ms-2196F3?style=flat-square" alt="Startup">
   <img src="https://img.shields.io/badge/RAM-8.7_MB-7B1FA2?style=flat-square" alt="RAM">
-  <img src="https://img.shields.io/badge/tests-39%20passed%20%7C%20875%20assertions-success?style=flat-square" alt="Tests">
+  <img src="https://img.shields.io/badge/tests-44%20passed%20%7C%201073%20assertions-success?style=flat-square" alt="Tests">
   <img src="https://img.shields.io/badge/DLLs-zero-4CAF50?style=flat-square" alt="Dependencies">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-9E9E9E?style=flat-square" alt="License"></a>
 </p>
@@ -122,7 +122,7 @@ Measured on Windows 11 x64 with cold execution and hardware performance counters
 
 | Metric | LightPDF | SumatraPDF | Adobe Acrobat | Microsoft Edge | Electron Viewers |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| **Binary Size** | **1,142 KB** | ~14 MB | ~250 MB | ~180 MB | ~120 MB |
+| **Binary Size** | **1,232 KB** | ~14 MB | ~250 MB | ~180 MB | ~120 MB |
 | **External DLLs** | **0** | 0 | 80+ | 50+ | 60+ |
 | **Cold Startup** | **159 ms** | ~180 ms | ~1,800 ms | ~950 ms | ~1,400 ms |
 | **Tab Forwarding** | **54 ms** | ~120 ms | ~1,200 ms | ~400 ms | ~850 ms |
@@ -136,7 +136,7 @@ Measured on Windows 11 x64 with cold execution and hardware performance counters
 
 ### ⚡ Ultra-Fast Hardware-Accelerated Engine
 - **Instant Launch**: Cold starts in **159 ms** &mdash; faster than any mainstream PDF reader.
-- **Compact Standalone Footprint**: Single **1,142 KB** standalone executable with zero external DLL dependencies and **8.7 MB** initial RAM (< 1.2 MB target / 1.5 MB ceiling).
+- **Compact Standalone Footprint**: Single **1,232 KB** standalone executable with zero external DLL dependencies and **8.7 MB** initial RAM (< 1.2 MB target / 1.5 MB ceiling).
 - **GPU Hardware Rendering**: Direct3D 11.1 + Direct2D 1.1 zero-copy pipeline via `IPdfRendererNative` + DXGI Flip Discard model.
 - **Chromeless Design**: No toolbars, ribbons, side panels, or telemetry &mdash; pure focus on your document.
 - **HiDPI Native**: Full PerMonitorV2 DPI awareness &mdash; razor-sharp on 4K, 8K, and mixed-scaling multi-monitor environments.
@@ -147,6 +147,7 @@ Measured on Windows 11 x64 with cold execution and hardware performance counters
 - **Closed Tab Recovery**: Press `Ctrl+Shift+T` to instantly restore recently closed tabs with exact page index, zoom factor, and continuous scroll position.
 - **Recent Documents & Switcher**: Interactive empty-state dashboard with numeric hotkeys `1`&ndash;`9`, hover removal, and MRU registry persistence (`HKCU\Software\LightPDF\RecentFiles`). Press `Ctrl+H` for a centered quick switcher modal.
 - **Document Jump History**: Internal 64-entry LIFO navigation stack &mdash; navigate back and forward with `Alt + ← / →` or mouse side buttons (`XBUTTON1`/`XBUTTON2`).
+- **Unified Navigation Drawer (`Thumbnails` | `Bookmarks` | `Saved`)**: Non-modal left overlay drawer with zero canvas reflow &mdash; toggle **Page Thumbnails** (`Ctrl+Shift+B`, 32-slot LRU GPU cache with live rotation & theme preview), **Bookmarks** (`Ctrl+B`, lazy-loaded ISO 32000-1 `/Outlines` & named destinations), and **Saved** personal bookmarks persisted per document in HKCU (`HKCU\Software\LightPDF\Bookmarks`).
 - **Hand & Selection Tools**: Seamlessly toggle between Hand Pan (`H` or `Middle Drag`) and Text Selection (`V` / `S`) with automatic laser dismissal and clipboard copy (`Ctrl+C`).
 
 ### 🌐 Interactive Hyperlinks & Smart URLs
@@ -168,7 +169,7 @@ Measured on Windows 11 x64 with cold execution and hardware performance counters
   - **Tab Strip Menu**: Close Tab (`Ctrl+W`), Close Other Tabs, Close Tabs to Right, Reopen Closed Tab (`Ctrl+Shift+T`), Copy Full File Path, and Reveal in File Explorer (`/select`).
   - **Hyperlink Menu**: Default bold Open Link action, Copy Link Address, Fit Page (`Ctrl+0`), Actual Size (`Ctrl+1`), Fit Width (`Ctrl+2`), and Print (`Ctrl+P`).
   - **Text Selection Menu**: Copy (`Ctrl+C`), Look up in Dictionary (`D`), Read Aloud Selection, Search for Selection (`Ctrl+F`), Select All (`Ctrl+A`), and Deselect (`Esc`). Appears seamlessly whenever text is selected prior to right-clicking.
-  - **Document Canvas Menu**: Page navigation (Next/Prev/Go to), View Modes (Fit Page `Ctrl+0`, Actual Size `Ctrl+1`, Fit Width `Ctrl+2`, Continuous Scrolling `Ctrl+3` toggle checkmark), Page Rotation (Rotate Clockwise `R`, Counter-Clockwise `Shift+R`, Rotate All Pages `Ctrl+Shift+R`, Reset Page Rotation), Read Aloud, Find, Print, Save Decrypted Copy / Save Searchable PDF, Document Properties (`Ctrl+D`), Options & Preferences (`Ctrl+,`), and About LightPDF...
+  - **Document Canvas Menu**: Page navigation (Next/Prev/Go to), **Bookmarks** (`Ctrl+B`), **Page Thumbnails** (`Ctrl+Shift+B`), **Bookmark This Page** / **Remove Page Bookmark**, View Modes (Fit Page `Ctrl+0`, Actual Size `Ctrl+1`, Fit Width `Ctrl+2`, Continuous Scrolling `Ctrl+3` toggle checkmark), Page Rotation (Rotate Clockwise `R`, Counter-Clockwise `Shift+R`, Rotate All Pages `Ctrl+Shift+R`, Reset Page Rotation), Read Aloud, Find, Print, Save Decrypted Copy / Save Searchable PDF, Document Properties (`Ctrl+D`), Options & Preferences (`Ctrl+,`), and About LightPDF...
 
 ### 🗣️ Native Read Aloud (TTS) & Technical Dictionary
 - **Bilingual Text-to-Speech**: Press `Ctrl+R` for high-fidelity speech playback with real-time visual word highlighting. Automatically routes Arabic to `Microsoft Naayf` and English to system voices via Windows OneCore & SAPI.
@@ -218,6 +219,8 @@ Press **`F1`** in-app to display the interactive, categorized Direct2D shortcuts
 | `Page Up` / `Shift+Space` | Go to previous page |
 | `→` / `←` | Next / previous page (or skip sentence in Read Aloud) |
 | `Home` / `End` | Jump to first / last page |
+| `Ctrl + B` | Toggle unified Navigation drawer — Bookmarks (PDF Outline) tab |
+| `Ctrl + Shift + B` | Toggle unified Navigation drawer — Page Thumbnails tab |
 | `Alt + ←` / `Alt + →` | Navigate backward / forward in document jump history |
 | `Mouse Back / Forward` | Navigate backward / forward across internal document links |
 | `Click on Link / URL` | Open external web link safely or jump to internal target page |
@@ -402,7 +405,7 @@ build.bat /clean     :: Clean build artifacts
 | **Single File Modified** | 106.75 s | **13.17 s** | **8× faster** |
 | **Full Clean Rebuild** | 106.75 s | **21.39 s** | **5× faster** |
 
-Output: `bin\LightPDF.exe` (**1,142.0 KB** unsigned, AVX2 build)
+Output: `bin\LightPDF.exe` (**1,232.5 KB** unsigned, AVX2 build)
 
 ### Compiler & Linker Flags
 
@@ -445,11 +448,11 @@ tests\run_tests.bat
 
 ```
 ===============================================================================
-[LightPDF Test Runner] Executing 39 test cases...
+[LightPDF Test Runner] Executing 44 test cases...
 ===============================================================================
-  Test Cases: 39 passed | 0 failed | 39 total
-  Assertions: 875 passed | 0 failed | 875 total
-  Elapsed:    ~8.3 s
+  Test Cases: 44 passed | 0 failed | 44 total
+  Assertions: 1073 passed | 0 failed | 1073 total
+  Elapsed:    ~9.0 s
 ===============================================================================
 >>> ALL TESTS PASSED SUCCESSFULLY! <<<
 ```
@@ -459,6 +462,7 @@ The test suite exercises all critical components:
 - **Security & Hardening Defenses**: MiniZlib 64 MB decompression limit & BitStream EOF overrun protection (SEC-01), Form XObject cycle breaker & per-page operator limits (SEC-11), safe external URI & mailto parameter sanitization (SEC-15), dictionary CWD isolation & record offset bounds validation (SEC-06, SEC-05), graphics state `q` stack clamping (SEC-07), and non-stream string decryption (SEC-12).
 - **Direct2D Print Preview, Mixed-Orientation & Safe Copies**: Custom page-range expression parsing (`1-3, 5`, `odd`/`even`, open ranges, error validation), live preview controller reactivity, `PrintSessionTracker` cross-tab isolation and cancel recovery, `PD_RETURNDEFAULT | PD_NOPAGENUMS` query construction, `Teaching Schedule - 472.pdf` landscape detection, hybrid per-page `ResetDCW` + 90° auto-rotate fallback, DEVMODE/dialog copy resolution preventing driver N x N multiplier bugs, and collated/uncollated page spool scheduling.
 - **Live Page Rotation & Rendering Stability**: `RotationUtils` coordinate transforms (`0°`, `90°`, `180°`, `270°`), rotated hit-testing, score-based bilingual OCR orientation selection, and multi-threaded Direct2D rendering stability.
+- **Unified Navigation Drawer, PDF Outlines & Saved Bookmarks**: Real PDF `/Outlines` extraction (`Lab2.pdf`, `Book.pdf`), named destinations (`/Root /Dests` & `/Names /Dests`), `/Count < 0` default collapse, indirect `/Title`, malformed cycle guards, encrypted PDF guards, thumbnail viewport/aspect-ratio layout, 3-tab switching, and HKCU saved bookmark CRUD persistence.
 - **Direct2D About Dialog & Diagnostics**: Hardware adapter discovery, display scaling, architecture specifications, and one-click diagnostics export.
 - **Path & Tab Deduplication**: 8.3 short filename canonicalization via `GetLongPathNameW` and duplicate tab prevention across external launches and pending password prompt sessions.
 - **CMap & Font Metrics**: Composite Type 0 fonts, CIDFontType2, and Adobe UCS `/ToUnicode` mapping.
@@ -525,7 +529,7 @@ Open `docs\html\index.html` in any web browser to view the interactive API refer
 ```
 LightPDF/
 ├── bin/
-│   ├── LightPDF.exe              # ~1,142 KB standalone binary (zero external DLLs, < 1.2 MB target / 1.5 MB ceiling)
+│   ├── LightPDF.exe              # ~1,232 KB standalone binary (zero external DLLs, < 1.2 MB target / 1.5 MB ceiling)
 │   ├── obj/                      # Intermediate build artifacts (ignored by git)
 │   └── dict/                     # Offline technical dictionary database
 │       └── en-ar.dat
@@ -543,7 +547,7 @@ LightPDF/
 │   ├── tab_controller.hpp/.cpp   # Document tabs, multi-tab layout, continuous scroll metrics, jump history
 │   ├── search_controller.hpp/.cpp# Interactive find in page, match navigation & debounce
 │   ├── selection_controller.hpp/.cpp# Text selection, link hit-testing, dictionary card lifecycle
-│   ├── ui_views.hpp/.cpp         # Modular D2D views: TabStrip, ScrollBar, Search, Overlays, Password, Recent, Options, About, PrintPreview
+│   ├── ui_views.hpp/.cpp         # Modular D2D views: TabStrip, ScrollBar, Search, Overlays, Password, Recent, Options, About, PrintPreview, BookmarkPane
 │   ├── d2d_renderer.hpp/.cpp     # Direct2D 1.1 / D3D11 zero-copy hardware render pipeline, URL preview pill
 │   ├── pdf_document.hpp/.cpp     # WinRT Windows.Data.Pdf document wrapper, password decryption & prefetch
 │   ├── pdf_parser.hpp/.cpp       # High-speed PDF parser, CMap decoder, xref /Prev traversal, /Annots link extraction
@@ -556,6 +560,7 @@ LightPDF/
 │   ├── recent_files_controller.hpp/.cpp # MRU history persistence, closed tab stack, quick switcher layout & hit-testing
 │   ├── settings_controller.hpp/.cpp # Persistent settings model, registry serialization, options layout & hit-testing
 │   ├── print_preview_controller.hpp/.cpp # Interactive Direct2D Print Preview state, range validation & printer enumeration
+│   ├── bookmark_controller.hpp/.cpp # Unified Navigation drawer (Thumbnails | Bookmarks | Saved), HKCU persistence & hit-testing
 │   ├── common_utils.hpp          # Centralized header-only utilities (DpiUtils, PathUtils, StringUtils, ClipboardUtils, PrintUtils, RotationUtils)
 │   ├── supported_formats.hpp     # Single source of truth for supported document extensions & dialog filters
 │   └── dictionary_engine.hpp/.cpp# Offline translation & technical dictionary engine
@@ -565,7 +570,7 @@ LightPDF/
 │   │   ├── sample_2page.pdf
 │   │   └── sample_encrypted.pdf
 │   ├── doctest.h                 # Zero-overhead C++20 unit testing framework
-│   ├── unified_tests.cpp         # Complete test suite (39 test cases, 875 assertions, ~8.3s runtime)
+│   ├── unified_tests.cpp         # Complete test suite (44 test cases, 1073 assertions, ~11.6s runtime)
 │   ├── run_test.ps1              # PowerShell incremental test runner (/W4 /permissive- /MP)
 │   ├── run_tests.bat             # CMD batch test compilation & execution script (/W4 /permissive-)
 │   ├── test_samples.ps1          # Automated multi-document benchmark test script

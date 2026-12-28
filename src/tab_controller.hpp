@@ -19,6 +19,7 @@
 #include "pdf_parser.hpp"
 #include "pdf_search.hpp"
 #include "common_utils.hpp"
+#include "bookmark_controller.hpp"
 
 /// @brief Document viewing zoom mode configuration.
 enum class ZoomMode {
@@ -122,6 +123,15 @@ struct DocumentTab {
 
     // Live per-page clockwise quarter-turn deltas (0..3); empty until first rotation
     std::vector<uint8_t> pageRotations;           ///< Per-page clockwise quarter-turn deltas (0..3)
+
+    // Lazy-loaded PDF /Outlines (bookmarks/TOC) cache
+    std::vector<BookmarkEntry> outlineBookmarks;  ///< Cached PDF outline entries for this tab
+    bool outlineLoaded = false;                   ///< True once outline extraction has been attempted
+    bool outlineUnavailableEncrypted = false;     ///< True if encrypted PDF prevented outline extraction
+
+    // Lazy-loaded user-saved personal bookmarks cache (HKCU registry)
+    std::vector<BookmarkEntry> userBookmarks;     ///< Cached personal bookmarks for this tab
+    bool userBookmarksLoaded = false;             ///< True once user bookmarks have been loaded from HKCU
 
     /**
      * @brief Returns the active clockwise quarter-turn rotation (0..3) for a page.

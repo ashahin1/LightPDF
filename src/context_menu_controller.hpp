@@ -69,6 +69,11 @@ enum ContextMenuCommand : UINT_PTR {
     ID_CTX_TAB_REOPEN_CLOSED,
     ID_CTX_TAB_COPY_PATH,
     ID_CTX_TAB_OPEN_FOLDER,
+
+    // Bookmarks / Outline / Thumbnails pane commands
+    ID_CTX_BOOKMARKS = 2046,
+    ID_CTX_THUMBNAILS = 2047,
+    ID_CTX_ADD_BOOKMARK = 2048
 };
 
 /// @brief State snapshot passed to context menu builder to customize labels, icons, and enable flags.
@@ -78,6 +83,9 @@ struct ContextMenuData {
     bool isPasswordProtected = false;
     bool hasScannedPages = false;
     bool isContinuousScroll = false;
+    bool isBookmarksOpen = false;
+    bool isThumbnailsOpen = false;
+    bool isCurrentPageBookmarked = false;
     uint32_t currentPage = 0;
     uint32_t totalPages = 0;
     uint8_t currentRotationTurns = 0;

@@ -42,7 +42,7 @@ build.bat /clean
 Always run the automated test suite before opening a pull request:
 
 ```powershell
-# Run the unified test suite (39 test cases, 875 assertions)
+# Run the unified test suite (44 test cases, 1073 assertions)
 .\tests\run_test.ps1
 ```
 

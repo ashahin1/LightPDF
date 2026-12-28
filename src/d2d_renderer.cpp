@@ -492,6 +492,8 @@ void D2DRenderer::DiscardDeviceResources() {
     m_printPreviewBmpH = 0;
     m_printPreviewHasType3 = false;
     m_continuousPageCache.clear();
+    m_thumbnailCache.clear();
+    m_thumbnailCacheClock = 0;
     m_printRenderTexture = nullptr;
     m_printStagingTexture = nullptr;
     m_printTargetBitmap = nullptr;
@@ -599,12 +601,14 @@ void D2DRenderer::RenderBlank(
     const LinkHoverRenderInfo* pLinkHover,
     const OptionsOverlayRenderInfo* pOptionsOverlay,
     const AboutOverlayRenderInfo* pAboutOverlay,
-    const PrintPreviewRenderInfo* pPrintPreview
+    const PrintPreviewRenderInfo* pPrintPreview,
+    const BookmarkPaneRenderInfo* pBookmarkPane
 ) {
     if (!m_d2dContext || !m_swapChain) return;
 
     std::lock_guard<std::mutex> lock(m_renderMutex);
     EnsurePrintPreviewBitmapLocked(pPrintPreview);
+    EnsureThumbnailBitmapLocked(pBookmarkPane);
 
     m_d2dContext->BeginDraw();
     m_d2dContext->SetTransform(D2D1::Matrix3x2F::Identity());
@@ -653,7 +657,7 @@ void D2DRenderer::RenderBlank(
         );
     }
 
-    DrawOverlays(tabs, isAddHovered, nullptr, showGoToPage, goToPageBuffer, 0, searchBar, help, docProps, &dictCard, &laser, &presenterBar, &ttsBar, pRecent, pPasswordOverlay, pLinkHover, pOptionsOverlay, pAboutOverlay, pPrintPreview);
+    DrawOverlays(tabs, isAddHovered, nullptr, showGoToPage, goToPageBuffer, 0, searchBar, help, docProps, &dictCard, &laser, &presenterBar, &ttsBar, pRecent, pPasswordOverlay, pLinkHover, pOptionsOverlay, pAboutOverlay, pPrintPreview, pBookmarkPane);
 
     EndDrawAndPresent();
 }
@@ -770,7 +774,8 @@ void D2DRenderer::RenderPage(
     const OptionsOverlayRenderInfo* pOptionsOverlay,
     const AboutOverlayRenderInfo* pAboutOverlay,
     uint8_t rotationTurns,
-    const PrintPreviewRenderInfo* pPrintPreview
+    const PrintPreviewRenderInfo* pPrintPreview,
+    const BookmarkPaneRenderInfo* pBookmarkPane
 ) {
     if (!m_d2dContext || !m_swapChain) return;
 
@@ -798,7 +803,7 @@ void D2DRenderer::RenderPage(
             );
         }
 
-        DrawOverlays(tabs, isAddHovered, &scrollbar, showGoToPage, goToPageBuffer, totalPages, searchBar, help, docProps, &dictCard, &laser, &presenterBar, &ttsBar, pRecent, pPasswordOverlay, pLinkHover, pOptionsOverlay, pAboutOverlay, pPrintPreview);
+        DrawOverlays(tabs, isAddHovered, &scrollbar, showGoToPage, goToPageBuffer, totalPages, searchBar, help, docProps, &dictCard, &laser, &presenterBar, &ttsBar, pRecent, pPasswordOverlay, pLinkHover, pOptionsOverlay, pAboutOverlay, pPrintPreview, pBookmarkPane);
         EndDrawAndPresent();
         return;
     }
@@ -840,7 +845,8 @@ void D2DRenderer::RenderPage(
         pLinkHover,
         pOptionsOverlay,
         pAboutOverlay,
-        pPrintPreview
+        pPrintPreview,
+        pBookmarkPane
     );
 }
 
@@ -870,12 +876,14 @@ void D2DRenderer::RenderContinuous(
     const LinkHoverRenderInfo* pLinkHover,
     const OptionsOverlayRenderInfo* pOptionsOverlay,
     const AboutOverlayRenderInfo* pAboutOverlay,
-    const PrintPreviewRenderInfo* pPrintPreview
+    const PrintPreviewRenderInfo* pPrintPreview,
+    const BookmarkPaneRenderInfo* pBookmarkPane
 ) {
     if (!m_d2dContext || !m_swapChain) return;
 
     std::lock_guard<std::mutex> lock(m_renderMutex);
     EnsurePrintPreviewBitmapLocked(pPrintPreview);
+    EnsureThumbnailBitmapLocked(pBookmarkPane);
 
     // Pre-pass: Rasterize any uncached visible pages to offscreen bitmaps before beginning main swapchain draw
     for (const auto& vp : visiblePages) {
@@ -1157,7 +1165,7 @@ void D2DRenderer::RenderContinuous(
     }
 
     // 6. Draw Overlays (Scrollbar, Search Bar, Tab Bar, Overlays)
-    DrawOverlays(tabs, isAddHovered, &scrollbar, showGoToPage, goToPageBuffer, totalPages, searchBar, help, docProps, &dictCard, &laser, &presenterBar, &ttsBar, pRecent, pPasswordOverlay, pLinkHover, pOptionsOverlay, pAboutOverlay, pPrintPreview);
+    DrawOverlays(tabs, isAddHovered, &scrollbar, showGoToPage, goToPageBuffer, totalPages, searchBar, help, docProps, &dictCard, &laser, &presenterBar, &ttsBar, pRecent, pPasswordOverlay, pLinkHover, pOptionsOverlay, pAboutOverlay, pPrintPreview, pBookmarkPane);
 
     EndDrawAndPresent();
 }
@@ -1181,7 +1189,8 @@ void D2DRenderer::DrawOverlays(
     const LinkHoverRenderInfo* pLinkHover,
     const OptionsOverlayRenderInfo* pOptionsOverlay,
     const AboutOverlayRenderInfo* pAboutOverlay,
-    const PrintPreviewRenderInfo* pPrintPreview
+    const PrintPreviewRenderInfo* pPrintPreview,
+    const BookmarkPaneRenderInfo* pBookmarkPane
 ) {
     // 1. Draw Scrollbar
     if (pScrollbar && pScrollbar->visible) {
@@ -1196,6 +1205,11 @@ void D2DRenderer::DrawOverlays(
     // 3. Draw Tab Bar if 2+ tabs exist (above page content)
     if (tabs.size() > 1) {
         DrawTabBar(tabs, isAddHovered);
+    }
+
+    // 3b. Draw non-modal Bookmarks overlay drawer if open (below modal dialogs)
+    if (pBookmarkPane && pBookmarkPane->visible) {
+        DrawBookmarkPane(*pBookmarkPane);
     }
 
     // 4. Draw Go to Page Overlay if active
@@ -1292,7 +1306,14 @@ void D2DRenderer::DrawOverlays(
         !(pAboutOverlay && pAboutOverlay->visible) &&
         !(pPrintPreview && pPrintPreview->pState && pPrintPreview->pState->visible) &&
         !(pRecent && pRecent->showSwitcher)) {
-        DrawLinkPreviewPill(*pLinkHover);
+        float leftMargin = 16.0f;
+        if (pBookmarkPane && pBookmarkPane->visible) {
+            float dipWidth = m_width * (96.0f / (m_dpi > 0.0f ? m_dpi : 96.0f));
+            float dipHeight = m_height * (96.0f / (m_dpi > 0.0f ? m_dpi : 96.0f));
+            D2D1_RECT_F drawer = BookmarkPaneLayout::GetDrawerRect(dipWidth, dipHeight, pBookmarkPane->topOffset);
+            leftMargin = drawer.right + 16.0f;
+        }
+        DrawLinkPreviewPill(*pLinkHover, leftMargin);
     }
 }
 
@@ -1931,7 +1952,176 @@ int D2DRenderer::HitTestPasswordOverlay(POINT pt) const {
     return UIViews::PasswordOverlayView::HitTest(pt, m_width, m_height, m_dpi);
 }
 
-void D2DRenderer::DrawLinkPreviewPill(const LinkHoverRenderInfo& linkHover) {
+bool D2DRenderer::HasCachedThumbnail(uintptr_t docIdentity, uint32_t pageIndex) const {
+    std::lock_guard<std::mutex> lock(m_renderMutex);
+    for (const auto& entry : m_thumbnailCache) {
+        if (entry.docIdentity == docIdentity && entry.pageIndex == pageIndex && entry.bitmap) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void D2DRenderer::EnsureThumbnailBitmapLocked(const BookmarkPaneRenderInfo* pBookmarkPane) {
+    // Caller must hold m_renderMutex and must NOT be inside BeginDraw/EndDraw.
+    if (!pBookmarkPane || !pBookmarkPane->visible ||
+        pBookmarkPane->activeTab != BookmarkPaneTab::Thumbnails ||
+        !pBookmarkPane->pendingThumbPage ||
+        pBookmarkPane->pendingThumbPageIndex == UINT32_MAX ||
+        !m_d2dContext ||
+        pBookmarkPane->pendingThumbIntrinsicSize.width <= 0.0f ||
+        pBookmarkPane->pendingThumbIntrinsicSize.height <= 0.0f) {
+        return;
+    }
+
+    uintptr_t docId = pBookmarkPane->docIdentity;
+    uint32_t pageIdx = pBookmarkPane->pendingThumbPageIndex;
+    for (auto& entry : m_thumbnailCache) {
+        if (entry.docIdentity == docId && entry.pageIndex == pageIdx && entry.bitmap) {
+            entry.lastUsedTime = ++m_thumbnailCacheClock;
+            return;
+        }
+    }
+
+    float maxSide = (std::max)(pBookmarkPane->pendingThumbIntrinsicSize.width, pBookmarkPane->pendingThumbIntrinsicSize.height);
+    float scale = 220.0f / (std::max)(1.0f, maxSide);
+    UINT32 renderW = std::clamp(static_cast<UINT32>(std::round(pBookmarkPane->pendingThumbIntrinsicSize.width * scale)), 32u, 220u);
+    UINT32 renderH = std::clamp(static_cast<UINT32>(std::round(pBookmarkPane->pendingThumbIntrinsicSize.height * scale)), 32u, 220u);
+
+    ComPtr<ID2D1Bitmap1> bmp;
+    bool ok = false;
+    if (pBookmarkPane->pendingThumbHasType3) {
+        ok = RasterizePageViaStream(pBookmarkPane->pendingThumbPage, renderW, renderH, bmp);
+    } else if (m_pdfRenderer) {
+        D2D1_BITMAP_PROPERTIES1 bp = D2D1::BitmapProperties1(
+            D2D1_BITMAP_OPTIONS_TARGET,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+            m_dpi, m_dpi
+        );
+        if (SUCCEEDED(m_d2dContext->CreateBitmap(D2D1::SizeU(renderW, renderH), nullptr, 0, &bp, &bmp)) && bmp) {
+            m_d2dContext->SetTarget(bmp.Get());
+            m_d2dContext->BeginDraw();
+            m_d2dContext->SetTransform(D2D1::Matrix3x2F::Identity());
+            m_d2dContext->Clear(D2D1::ColorF(D2D1::ColorF::White));
+
+            PDF_RENDER_PARAMS params = {};
+            params.SourceRect = D2D1::RectF(0.0f, 0.0f, 0.0f, 0.0f);
+            params.DestinationWidth = renderW;
+            params.DestinationHeight = renderH;
+            params.BackgroundColor = D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f);
+            params.IgnoreHighContrast = FALSE;
+
+            HRESULT hrR = m_pdfRenderer->RenderPageToDeviceContext(
+                (IUnknown*)winrt::get_abi(pBookmarkPane->pendingThumbPage),
+                m_d2dContext.Get(),
+                &params
+            );
+            HRESULT hrE = m_d2dContext->EndDraw();
+            if (m_d2dTargetBitmap) {
+                m_d2dContext->SetTarget(m_d2dTargetBitmap.Get());
+            }
+            ok = SUCCEEDED(hrR) && SUCCEEDED(hrE);
+            if (!ok) {
+                bmp.Reset();
+                ok = RasterizePageViaStream(pBookmarkPane->pendingThumbPage, renderW, renderH, bmp);
+            }
+        }
+    }
+
+    if (ok && bmp) {
+        ThumbnailBitmapCache entry;
+        entry.docIdentity = docId;
+        entry.pageIndex = pageIdx;
+        entry.pixelW = renderW;
+        entry.pixelH = renderH;
+        entry.lastUsedTime = ++m_thumbnailCacheClock;
+        entry.bitmap = bmp;
+
+        if (m_thumbnailCache.size() >= MAX_THUMBNAIL_CACHED_PAGES) {
+            auto oldest = std::min_element(m_thumbnailCache.begin(), m_thumbnailCache.end(),
+                [](const ThumbnailBitmapCache& a, const ThumbnailBitmapCache& b) {
+                    return a.lastUsedTime < b.lastUsedTime;
+                });
+            if (oldest != m_thumbnailCache.end()) {
+                *oldest = std::move(entry);
+            }
+        } else {
+            m_thumbnailCache.push_back(std::move(entry));
+        }
+    }
+}
+
+void D2DRenderer::DrawBookmarkPane(const BookmarkPaneRenderInfo& bookmarkInfo) {
+    if (!m_d2dContext) return;
+    float dipWidth = m_width * (96.0f / (m_dpi > 0.0f ? m_dpi : 96.0f));
+    float dipHeight = m_height * (96.0f / (m_dpi > 0.0f ? m_dpi : 96.0f));
+
+    BookmarkPaneRenderInfo resolvedInfo = bookmarkInfo;
+    if (resolvedInfo.activeTab == BookmarkPaneTab::Thumbnails) {
+        for (auto& slot : resolvedInfo.visibleThumbs) {
+            slot.pBitmap = nullptr;
+            for (auto& cached : m_thumbnailCache) {
+                if (cached.docIdentity == resolvedInfo.docIdentity && cached.pageIndex == slot.pageIndex && cached.bitmap) {
+                    cached.lastUsedTime = ++m_thumbnailCacheClock;
+                    slot.pBitmap = cached.bitmap.Get();
+                    break;
+                }
+            }
+            if (!slot.pBitmap) {
+                for (const auto& cp : m_continuousPageCache) {
+                    if (cp.pageIndex == slot.pageIndex && cp.bitmap) {
+                        slot.pBitmap = cp.bitmap.Get();
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    if (m_pageTheme != PageTheme::Original && !m_colorMatrixEffect) {
+        m_d2dContext->CreateEffect(CLSID_D2D1ColorMatrix, &m_colorMatrixEffect);
+    }
+
+    ID2D1SolidColorBrush* paperBrush = m_brushPageBg.Get();
+    if (m_pageTheme == PageTheme::Night && m_brushThemeNightBg) paperBrush = m_brushThemeNightBg.Get();
+    else if (m_pageTheme == PageTheme::Sepia && m_brushThemeSepiaBg) paperBrush = m_brushThemeSepiaBg.Get();
+
+    UIViews::BookmarkPaneResources res{
+        m_brushHelpCardBg.Get(),
+        m_brushPageShadow.Get(),
+        m_brushTabBorder.Get(),
+        m_brushTabAccent.Get(),
+        m_brushTabHoverBg.Get(),
+        m_brushTabActiveBg.Get(),
+        m_brushHudText.Get(),
+        m_brushTabTextInactive.Get(),
+        m_brushTabCloseHover.Get(),
+        m_brushScrollbarThumb.Get(),
+        m_brushPropsBtn.Get(),
+        m_brushPropsBtnHover.Get(),
+        paperBrush,
+        m_brushSearchBtnActive.Get(),
+        m_colorMatrixEffect.Get(),
+        m_pageTheme,
+        m_textFormatHelpSection.Get(),
+        m_textFormatTab.Get(),
+        m_textFormatSearchBadge.Get(),
+        m_textFormatTabClose.Get(),
+        m_textFormatHelpSub.Get(),
+        m_textFormatSearchBtn.Get()
+    };
+
+    UIViews::BookmarkPaneView::Render(
+        m_d2dContext.Get(),
+        m_dwriteFactory.Get(),
+        resolvedInfo,
+        dipWidth,
+        dipHeight,
+        res
+    );
+}
+
+void D2DRenderer::DrawLinkPreviewPill(const LinkHoverRenderInfo& linkHover, float leftMarginDip) {
     if (!m_d2dContext || !m_dwriteFactory || !m_textFormatHud ||
         !m_brushHudBg || !m_brushHudBorder || !m_brushHudText || linkHover.label.empty()) {
         return;
@@ -1945,7 +2135,7 @@ void D2DRenderer::DrawLinkPreviewPill(const LinkHoverRenderInfo& linkHover) {
     float centerPillWidth = 330.0f;
     float centerPillLeft = (dipWidth - centerPillWidth) * 0.5f;
 
-    float pillLeft = 16.0f;
+    float pillLeft = leftMarginDip;
     float maxPillWidth = dipWidth * 0.40f;
     if (pillLeft + maxPillWidth > centerPillLeft - 16.0f) {
         maxPillWidth = (std::max)(60.0f, centerPillLeft - 16.0f - pillLeft);

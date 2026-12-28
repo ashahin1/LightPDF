@@ -186,7 +186,8 @@ $sources = @(
     "src\pdf_decryptor.cpp",
     "src\context_menu_controller.cpp",
     "src\settings_controller.cpp",
-    "src\print_preview_controller.cpp"
+    "src\print_preview_controller.cpp",
+    "src\bookmark_controller.cpp"
 )
 
 # Recursive header dependency scanner with memoization

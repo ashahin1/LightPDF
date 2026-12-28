@@ -124,6 +124,9 @@ HMENU ContextMenuController::CreateMenuForContext(ContextMenuContext context, co
         AppendMenuW(hMenu, MF_STRING | prevFlag, ID_CTX_PREV_PAGE, L"Previous Page\tPage Up");
         AppendMenuW(hMenu, MF_STRING | nextFlag, ID_CTX_NEXT_PAGE, L"Next Page\tPage Down");
         AppendMenuW(hMenu, MF_STRING, ID_CTX_GOTO_PAGE, L"Go to Page...\tCtrl+G");
+        AppendMenuW(hMenu, MF_STRING | (data.isBookmarksOpen ? MF_CHECKED : MF_UNCHECKED), ID_CTX_BOOKMARKS, L"Bookmarks\tCtrl+B");
+        AppendMenuW(hMenu, MF_STRING | (data.isThumbnailsOpen ? MF_CHECKED : MF_UNCHECKED), ID_CTX_THUMBNAILS, L"Page Thumbnails\tCtrl+Shift+B");
+        AppendMenuW(hMenu, MF_STRING, ID_CTX_ADD_BOOKMARK, data.isCurrentPageBookmarked ? L"Remove Page Bookmark" : L"Bookmark This Page");
         AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(hMenu, MF_STRING, ID_CTX_FIT_PAGE, L"Fit to Page\tCtrl+0");
         AppendMenuW(hMenu, MF_STRING, ID_CTX_ACTUAL_SIZE, L"Actual Size (100%)\tCtrl+1");

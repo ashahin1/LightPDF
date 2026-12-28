@@ -32,6 +32,7 @@
 #include "context_menu_controller.hpp"
 #include "settings_controller.hpp"
 #include "print_preview_controller.hpp"
+#include "bookmark_controller.hpp"
 #include "supported_formats.hpp"
 
 /// @brief Windows message posted when an external process opens a file via IPC (single-instance).
@@ -239,6 +240,42 @@ private:
 
     HelpOverlayRenderInfo GetHelpInfo() const;
 
+    /// @brief Toggles the unified Navigation overlay drawer on the specified tab.
+    void ToggleBookmarkPane(BookmarkPaneTab targetTab = BookmarkPaneTab::Contents);
+
+    /// @brief Switches the active tab inside the Navigation overlay drawer.
+    void SwitchBookmarkPaneTab(BookmarkPaneTab targetTab);
+
+    /// @brief Closes the Navigation overlay drawer, stops thumbnail timers, and frees thumbnail VRAM.
+    void CloseBookmarkPane();
+
+    /// @brief Lazily extracts and caches PDF /Outlines bookmarks for the given tab on first demand.
+    void EnsureBookmarksLoaded(DocumentTab* pTab);
+
+    /// @brief Lazily loads personal saved bookmarks from HKCU for the given tab on first demand.
+    void EnsureUserBookmarksLoaded(DocumentTab* pTab);
+
+    /// @brief Adds a personal bookmark for the active page (or removes it when toggleIfExists is true).
+    void AddOrToggleCurrentPageBookmark(bool toggleIfExists = false);
+
+    /// @brief Removes a personal bookmark at index and updates HKCU persistence immediately.
+    void DeleteSavedBookmark(size_t index);
+
+    /// @brief Schedules debounced or immediate incremental thumbnail rasterization.
+    void ScheduleThumbnailWork(bool debounceScroll);
+
+    /// @brief Stops any active thumbnail debounce or incremental rasterization timers.
+    void StopThumbnailTimers();
+
+    /// @brief Synchronizes Navigation drawer state with the currently active tab.
+    void SyncBookmarksForActiveTab();
+
+    /// @brief Navigates to the destination of a clicked bookmark entry and records jump history.
+    void ActivateBookmark(const BookmarkEntry& entry);
+
+    /// @brief Builds the immutable render snapshot for the Navigation overlay drawer.
+    BookmarkPaneRenderInfo GetBookmarkPaneInfo();
+
     void RunDialogThread(std::function<void()> task);
     void CopyPdfAndEnqueueDone(const std::wstring& origPath, const std::wstring& targetPath, const std::wstring& password = L"", const std::wstring& successPrefix = L"");
     void RecordClosedTab(const DocumentTab& tab);
@@ -271,6 +308,8 @@ private:
     RecentFilesController m_recentController;
     SettingsController m_settingsController;
     PrintPreviewController m_printPreviewController;
+    BookmarkController m_bookmarkController;
+    bool m_thumbScrollDebouncing = false;
 
     bool m_justOpenedRecent = false;
 
