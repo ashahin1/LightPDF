@@ -355,7 +355,9 @@ std::vector<SelectionHighlightSpan> SelectionController::GetSelectionSpans(Docum
             } else {
                 bool sameLine = (std::abs(ch.rect.top - curBand.top) < 6.0f) &&
                                 (std::abs(ch.rect.bottom - curBand.bottom) < 6.0f);
-                bool adjacent = (ch.rect.left <= curBand.right + 12.0f);
+                float hGap = (std::max)(14.0f, (curBand.bottom - curBand.top) * 1.25f);
+                bool adjacent = (ch.rect.left <= curBand.right + hGap) &&
+                                (ch.rect.right >= curBand.left - hGap);
 
                 if (sameLine && adjacent) {
                     curBand.left = (std::min)(curBand.left, ch.rect.left);
@@ -408,7 +410,7 @@ bool SelectionController::CopySelectionToClipboard(HWND hwnd, DocumentTab* pTab)
             const auto& ch = pageText->chars[i];
             if (ch.ch == 0) continue;
 
-            if (lastY >= 0.0f) {
+            if (lastY >= 0.0f && ch.rect.right > ch.rect.left && ch.rect.bottom > ch.rect.top) {
                 if (std::abs(ch.rect.top - lastY) > 8.0f) {
                     result += L"\r\n";
                     lastRight = -1.0f;
@@ -420,8 +422,8 @@ bool SelectionController::CopySelectionToClipboard(HWND hwnd, DocumentTab* pTab)
             }
 
             result += ch.ch;
-            lastY = ch.rect.top;
-            if (ch.rect.right > ch.rect.left) {
+            if (ch.rect.right > ch.rect.left && ch.rect.bottom > ch.rect.top) {
+                lastY = ch.rect.top;
                 lastRight = ch.rect.right;
             }
         }

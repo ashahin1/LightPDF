@@ -482,15 +482,15 @@ float PdfFontInfo::GetCharWidth(uint32_t charCode) const {
     if (!cidWidths.empty()) {
         auto it = cidWidths.find(charCode);
         if (it != cidWidths.end()) {
-            return it->second;
+            return (it->second >= 0.0f) ? it->second : 0.0f;
         }
         return defaultWidth;
     }
 
     if (!widths.empty() && charCode >= (uint32_t)firstChar && charCode <= (uint32_t)lastChar) {
         size_t idx = charCode - firstChar;
-        if (idx < widths.size() && widths[idx] > 0.0f) {
-            return widths[idx];
+        if (idx < widths.size()) {
+            return (widths[idx] >= 0.0f) ? widths[idx] : 0.0f;
         }
     }
 
@@ -2832,18 +2832,29 @@ std::map<std::string, PdfFontInfo> PdfParser::ExtractPageFonts(const std::string
             fontInfo.lastChar = (int)strtol(fontDef.c_str() + lcPos + 9, nullptr, 10);
         }
 
-        // /Widths
+        // /FontDescriptor -> /MissingWidth (if present)
+        {
+            std::string fdDict = ResolveDict(fontDef, "/FontDescriptor");
+            if (!fdDict.empty()) {
+                size_t mwPos = 0;
+                if (FindDictKeyPos(fdDict, "/MissingWidth", mwPos)) {
+                    float mw = (float)strtod(fdDict.c_str() + mwPos, nullptr);
+                    if (mw > 0.0f) fontInfo.defaultWidth = mw;
+                }
+            }
+        }
+
+        // /Widths (use boundary-aware key lookup so /Widths never matches substrings)
         uint32_t wObj = 0;
         std::string wStr;
         if (FindIndirectRef(fontDef, "/Widths", wObj)) {
             wStr = GetObjectString(wObj);
         } else {
-            size_t wPos = fontDef.find("/Widths");
-            if (wPos != std::string::npos) {
-                size_t b1 = fontDef.find('[', wPos);
-                size_t b2 = fontDef.find(']', b1);
-                if (b1 != std::string::npos && b2 != std::string::npos) {
-                    wStr = fontDef.substr(b1, b2 - b1 + 1);
+            size_t wValPos = 0;
+            if (FindDictKeyPos(fontDef, "/Widths", wValPos) && fontDef[wValPos] == '[') {
+                size_t b2 = fontDef.find(']', wValPos);
+                if (b2 != std::string::npos) {
+                    wStr = fontDef.substr(wValPos, b2 - wValPos + 1);
                 }
             }
         }
@@ -2878,9 +2889,19 @@ std::map<std::string, PdfFontInfo> PdfParser::ExtractPageFonts(const std::string
                 size_t dfPos = fontDef.find("/DescendantFonts");
                 if (dfPos != std::string::npos) {
                     size_t b1 = fontDef.find('[', dfPos);
-                    size_t b2 = fontDef.find(']', b1);
-                    if (b1 != std::string::npos && b2 != std::string::npos) {
-                        descArrayStr = fontDef.substr(b1, b2 - b1 + 1);
+                    if (b1 != std::string::npos) {
+                        int dDepth = 0;
+                        size_t b2 = std::string::npos;
+                        for (size_t idx = b1; idx < fontDef.size(); ++idx) {
+                            if (fontDef[idx] == '[') dDepth++;
+                            else if (fontDef[idx] == ']') {
+                                dDepth--;
+                                if (dDepth == 0) { b2 = idx; break; }
+                            }
+                        }
+                        if (b2 != std::string::npos) {
+                            descArrayStr = fontDef.substr(b1, b2 - b1 + 1);
+                        }
                     }
                 }
             }
@@ -2889,50 +2910,67 @@ std::map<std::string, PdfFontInfo> PdfParser::ExtractPageFonts(const std::string
             std::string descDef;
             if (!descArrayStr.empty()) {
                 size_t b1 = descArrayStr.find('[');
-                size_t b2 = descArrayStr.find(']', b1);
-                if (b1 != std::string::npos && b2 != std::string::npos) {
+                size_t b2 = descArrayStr.rfind(']');
+                if (b1 != std::string::npos && b2 != std::string::npos && b2 > b1) {
                     std::string descInner = descArrayStr.substr(b1 + 1, b2 - b1 - 1);
-                    std::stringstream dss(descInner);
-                    if (dss >> descObj) {
-                        descDef = GetObjectString(descObj);
+                    size_t firstNonWs = descInner.find_first_not_of(" \t\r\n");
+                    if (firstNonWs != std::string::npos && descInner.compare(firstNonWs, 2, "<<") == 0) {
+                        int dictDepth = 0;
+                        size_t endDict = firstNonWs;
+                        while (endDict + 1 < descInner.size()) {
+                            if (descInner.compare(endDict, 2, "<<") == 0) { dictDepth++; endDict += 2; }
+                            else if (descInner.compare(endDict, 2, ">>") == 0) {
+                                dictDepth--;
+                                endDict += 2;
+                                if (dictDepth == 0) break;
+                            } else {
+                                endDict++;
+                            }
+                        }
+                        if (dictDepth == 0) {
+                            descDef = descInner.substr(firstNonWs, endDict - firstNonWs);
+                        }
+                    } else {
+                        std::stringstream dss(descInner);
+                        if (dss >> descObj) {
+                            descDef = GetObjectString(descObj);
+                        }
                     }
-                } else if (descArrayStr.find("/CIDFont") != std::string::npos || descArrayStr.find("/DW") != std::string::npos || descArrayStr.find("/W") != std::string::npos) {
+                } else if (descArrayStr.find("/CIDFont") != std::string::npos || descArrayStr.find("/DW") != std::string::npos) {
                     descDef = descArrayStr;
                 }
             }
 
             if (!descDef.empty()) {
                 fontInfo.defaultWidth = 1000.0f;
-                size_t dwPos = descDef.find("/DW");
-                if (dwPos != std::string::npos) {
-                    fontInfo.defaultWidth = (float)strtod(descDef.c_str() + dwPos + 3, nullptr);
-                    if (fontInfo.defaultWidth <= 0.0f) fontInfo.defaultWidth = 1000.0f;
+                size_t dwValPos = 0;
+                if (FindDictKeyPos(descDef, "/DW", dwValPos)) {
+                    float dw = (float)strtod(descDef.c_str() + dwValPos, nullptr);
+                    if (dw > 0.0f) fontInfo.defaultWidth = dw;
                 }
                 uint32_t cidWObj = 0;
                 std::string cidWStr;
-                if (FindIndirectRef(descDef, "/W", cidWObj)) {
-                    cidWStr = GetObjectString(cidWObj);
-                } else {
-                    size_t wPos = descDef.find("/W");
-                    if (wPos != std::string::npos) {
-                        size_t wb1 = descDef.find('[', wPos);
-                        if (wb1 != std::string::npos) {
-                            int depth = 0;
-                            size_t wb2 = std::string::npos;
-                            for (size_t idx = wb1; idx < descDef.size(); ++idx) {
-                                if (descDef[idx] == '[') depth++;
-                                else if (descDef[idx] == ']') {
-                                    depth--;
-                                    if (depth == 0) {
-                                        wb2 = idx;
-                                        break;
-                                    }
+                size_t wValPos = 0;
+                if (FindDictKeyPos(descDef, "/W", wValPos)) {
+                    if (descDef[wValPos] == '[') {
+                        int depth = 0;
+                        size_t wb2 = std::string::npos;
+                        for (size_t idx = wValPos; idx < descDef.size(); ++idx) {
+                            if (descDef[idx] == '[') depth++;
+                            else if (descDef[idx] == ']') {
+                                depth--;
+                                if (depth == 0) {
+                                    wb2 = idx;
+                                    break;
                                 }
                             }
-                            if (wb2 != std::string::npos) {
-                                cidWStr = descDef.substr(wb1, wb2 - wb1 + 1);
-                            }
                         }
+                        if (wb2 != std::string::npos) {
+                            cidWStr = descDef.substr(wValPos, wb2 - wValPos + 1);
+                        }
+                    } else if (FindIndirectRef(descDef.substr(wValPos > 2 ? wValPos - 2 : 0), "/W", cidWObj) ||
+                               FindIndirectRef(descDef, "/W", cidWObj)) {
+                        cidWStr = GetObjectString(cidWObj);
                     }
                 }
                 if (!cidWStr.empty()) {
@@ -3088,33 +3126,47 @@ static bool IsArabicAlphabetLetter(wchar_t ch) {
            (ch >= 0xFE70 && ch <= 0xFEFF);
 }
 
+static bool IsArabicWordChar(wchar_t ch) {
+    return IsArabicAlphabetLetter(ch) ||
+           (ch >= 0x064B && ch <= 0x065F) ||
+           ch == 0x0640 || ch == 0x0670;
+}
+
 static void NormalizeVisualArabic(PdfPageText& outPage) {
     if (outPage.chars.empty()) return;
 
-    // Step 1: Detect and reverse contiguous visual LTR Arabic words
+    // Step 1: Detect and reverse contiguous visual LTR Arabic words (including diacritics/tatweel)
     size_t i = 0;
     while (i < outPage.chars.size()) {
-        if (!IsArabicAlphabetLetter(outPage.chars[i].ch)) {
+        if (!IsArabicWordChar(outPage.chars[i].ch)) {
             i++;
             continue;
         }
 
         size_t start = i;
-        while (i < outPage.chars.size() && IsArabicAlphabetLetter(outPage.chars[i].ch)) {
+        bool hasLetter = false;
+        while (i < outPage.chars.size() && IsArabicWordChar(outPage.chars[i].ch)) {
+            if (IsArabicAlphabetLetter(outPage.chars[i].ch)) hasLetter = true;
             i++;
         }
         size_t end = i;
 
-        if (end - start >= 2) {
-            float xFirst = outPage.chars[start].rect.left;
-            float xLast = outPage.chars[end - 1].rect.left;
-            float yFirst = outPage.chars[start].rect.top;
-            float yLast = outPage.chars[end - 1].rect.top;
+        if (hasLetter && end - start >= 2) {
+            size_t firstVis = start;
+            while (firstVis < end && outPage.chars[firstVis].rect.right <= outPage.chars[firstVis].rect.left) firstVis++;
+            size_t lastVis = end;
+            while (lastVis > firstVis && outPage.chars[lastVis - 1].rect.right <= outPage.chars[lastVis - 1].rect.left) lastVis--;
+            if (lastVis > firstVis + 1) {
+                float xFirst = outPage.chars[firstVis].rect.left;
+                float xLast = outPage.chars[lastVis - 1].rect.left;
+                float yFirst = outPage.chars[firstVis].rect.top;
+                float yLast = outPage.chars[lastVis - 1].rect.top;
 
-            // In natural Arabic (RTL), physical X decreases as the stream progresses.
-            // If X increases on the same line, the generator stored this word in visual LTR order.
-            if (std::abs(yFirst - yLast) < 6.0f && xFirst < xLast) {
-                std::reverse(outPage.chars.begin() + start, outPage.chars.begin() + end);
+                // In natural Arabic (RTL), physical X decreases as the stream progresses.
+                // If X increases on the same line, the generator stored this word in visual LTR order.
+                if (std::abs(yFirst - yLast) < 6.0f && xFirst < xLast) {
+                    std::reverse(outPage.chars.begin() + start, outPage.chars.begin() + end);
+                }
             }
         }
     }
@@ -3131,45 +3183,95 @@ static void NormalizeVisualArabic(PdfPageText& outPage) {
             size_t start;
             size_t end;
             float minX;
+            float maxX;
         };
         std::vector<WordRange> words;
         float lineY = outPage.chars[i].rect.top;
+        float lineH = (std::max)(8.0f, outPage.chars[i].rect.bottom - outPage.chars[i].rect.top);
         size_t phraseStart = i;
 
         while (i < outPage.chars.size()) {
-            if (std::abs(outPage.chars[i].rect.top - lineY) > 6.0f) break;
+            const auto& curR = outPage.chars[i].rect;
+            if (curR.bottom > curR.top && std::abs(curR.top - lineY) > 6.0f) break;
 
-            if (IsArabicAlphabetLetter(outPage.chars[i].ch)) {
+            if (IsArabicWordChar(outPage.chars[i].ch)) {
                 size_t wStart = i;
-                float minX = outPage.chars[i].rect.left;
-                while (i < outPage.chars.size() && IsArabicAlphabetLetter(outPage.chars[i].ch) &&
-                       std::abs(outPage.chars[i].rect.top - lineY) <= 6.0f) {
-                    minX = (std::min)(minX, outPage.chars[i].rect.left);
+                float minX = 1e9f;
+                float maxX = -1e9f;
+                bool hasLetter = false;
+                while (i < outPage.chars.size() && IsArabicWordChar(outPage.chars[i].ch) &&
+                       (outPage.chars[i].rect.bottom <= outPage.chars[i].rect.top ||
+                        std::abs(outPage.chars[i].rect.top - lineY) <= 6.0f)) {
+                    if (IsArabicAlphabetLetter(outPage.chars[i].ch)) hasLetter = true;
+                    const auto& gr = outPage.chars[i].rect;
+                    if (gr.right > gr.left) {
+                        minX = (std::min)(minX, gr.left);
+                        maxX = (std::max)(maxX, gr.right);
+                        if (gr.bottom > gr.top) {
+                            lineH = (std::max)(lineH, gr.bottom - gr.top);
+                        }
+                    }
                     i++;
                 }
-                words.push_back({ wStart, i, minX });
-            } else if (outPage.chars[i].ch == L' ' || outPage.chars[i].ch == L'.') {
-                if (i + 1 < outPage.chars.size() && IsArabicAlphabetLetter(outPage.chars[i + 1].ch)) {
-                    float gap = std::abs(outPage.chars[i + 1].rect.left - outPage.chars[i].rect.left);
-                    if (gap > 45.0f) {
-                        i++;
-                        break;
-                    }
+                if (hasLetter && minX < 1e8f) {
+                    words.push_back({ wStart, i, minX, maxX });
                 }
-                i++;
+            } else if (outPage.chars[i].ch == L' ' || outPage.chars[i].ch == L'.') {
+                size_t peek = i;
+                while (peek < outPage.chars.size() &&
+                       (outPage.chars[peek].ch == L' ' || outPage.chars[peek].ch == L'.')) {
+                    const auto& spR = outPage.chars[peek].rect;
+                    if (spR.bottom > spR.top && std::abs(spR.top - lineY) > 6.0f) break;
+                    peek++;
+                }
+                if (peek >= outPage.chars.size() || !IsArabicWordChar(outPage.chars[peek].ch)) {
+                    break;
+                }
+
+                float nextMinX = 1e9f;
+                float nextMaxX = -1e9f;
+                bool nextHasLetter = false;
+                size_t wPeek = peek;
+                while (wPeek < outPage.chars.size() && IsArabicWordChar(outPage.chars[wPeek].ch) &&
+                       (outPage.chars[wPeek].rect.bottom <= outPage.chars[wPeek].rect.top ||
+                        std::abs(outPage.chars[wPeek].rect.top - lineY) <= 6.0f)) {
+                    if (IsArabicAlphabetLetter(outPage.chars[wPeek].ch)) nextHasLetter = true;
+                    const auto& nr = outPage.chars[wPeek].rect;
+                    if (nr.right > nr.left) {
+                        nextMinX = (std::min)(nextMinX, nr.left);
+                        nextMaxX = (std::max)(nextMaxX, nr.right);
+                    }
+                    wPeek++;
+                }
+                if (!nextHasLetter || nextMinX >= 1e8f || words.empty()) {
+                    break;
+                }
+
+                float prevMinX = words.back().minX;
+                float prevMaxX = words.back().maxX;
+                float trueGap = 0.0f;
+                if (nextMinX > prevMaxX) trueGap = nextMinX - prevMaxX;
+                else if (prevMinX > nextMaxX) trueGap = prevMinX - nextMaxX;
+
+                float maxWordGap = (std::max)(24.0f, lineH * 2.5f);
+                if (trueGap > maxWordGap) {
+                    i = peek;
+                    break;
+                }
+                i = peek;
             } else {
                 break;
             }
         }
-        size_t phraseEnd = i;
+        size_t phraseEnd = words.empty() ? i : words.back().end;
 
         if (words.size() >= 2 && words.front().minX < words.back().minX) {
             std::reverse(outPage.chars.begin() + phraseStart, outPage.chars.begin() + phraseEnd);
             size_t k = phraseStart;
             while (k < phraseEnd) {
-                if (IsArabicAlphabetLetter(outPage.chars[k].ch)) {
+                if (IsArabicWordChar(outPage.chars[k].ch)) {
                     size_t ws = k;
-                    while (k < phraseEnd && IsArabicAlphabetLetter(outPage.chars[k].ch)) k++;
+                    while (k < phraseEnd && IsArabicWordChar(outPage.chars[k].ch)) k++;
                     std::reverse(outPage.chars.begin() + ws, outPage.chars.begin() + k);
                 } else {
                     k++;
@@ -3295,12 +3397,26 @@ bool PdfParser::ExtractPageText(uint32_t pageIndex, PdfPageText& outPage) {
         }
     }
 
-    // 4. Decompress and parse all content streams in sequence
+    // 4. Concatenate /Contents streams into one logical stream per ISO 32000-1 §7.7.3.3
     try {
-        for (uint32_t cId : contentObjs) {
+        constexpr size_t kMaxCombinedStreamBytes = 64u * 1024u * 1024u;
+        if (contentObjs.size() == 1) {
             std::vector<uint8_t> streamBytes;
-            if (GetObjectStreamData(cId, streamBytes) && !streamBytes.empty()) {
+            if (GetObjectStreamData(contentObjs[0], streamBytes) && !streamBytes.empty()) {
                 ParseContentStream(streamBytes, x0, y0, cropW, cropH, rotate, fonts, outPage, xobjects);
+            }
+        } else if (contentObjs.size() > 1) {
+            std::vector<uint8_t> combined;
+            for (uint32_t cId : contentObjs) {
+                std::vector<uint8_t> part;
+                if (GetObjectStreamData(cId, part) && !part.empty()) {
+                    if (combined.size() + part.size() + 1 > kMaxCombinedStreamBytes) break;
+                    if (!combined.empty()) combined.push_back('\n');
+                    combined.insert(combined.end(), part.begin(), part.end());
+                }
+            }
+            if (!combined.empty()) {
+                ParseContentStream(combined, x0, y0, cropW, cropH, rotate, fonts, outPage, xobjects);
             }
         }
     } catch (const std::bad_alloc&) {
@@ -3412,42 +3528,140 @@ void PdfParser::ParseContentStream(
         pDoCount = &localDoCount;
     }
 
+    struct GraphicsState {
+        Matrix2D ctm = Matrix2D::Identity();
+        const PdfFontInfo* font = nullptr;
+        bool fontIs2Byte = false;
+        float fontSize = 12.0f;
+        float charSpace = 0.0f;
+        float wordSpace = 0.0f;
+        float hScale = 100.0f;
+        float leading = 12.0f;
+        float textRise = 0.0f;
+    };
+
     const char* pStream = (const char*)streamBytes.data();
     size_t len = streamBytes.size();
     size_t i = 0;
 
     bool inText = false;
-    float curFontSize = 12.0f;
-    std::string curFontName = "";
-    const PdfFontInfo* curFont = nullptr;
-    bool curFontIs2Byte = false;
-    float curCharSpace = 0.0f;
-    float curWordSpace = 0.0f;
-    float curHScale = 100.0f;
-    float curLeading = 12.0f;
-
-    std::vector<Matrix2D> ctmStack;
-    Matrix2D ctm = initialCtm;
+    std::string curFontName;
+    GraphicsState gs;
+    gs.ctm = initialCtm;
+    std::vector<GraphicsState> gsStack;
 
     Matrix2D tm = Matrix2D::Identity();
     Matrix2D tlm = Matrix2D::Identity();
     float curX = 0.0f, curY = 0.0f;
 
+    auto isDelim = [](char c) -> bool {
+        return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\0' || c == '\f' ||
+               c == '/' || c == '[' || c == ']' || c == '<' || c == '>' ||
+               c == '(' || c == ')' || c == '{' || c == '}' || c == '%';
+    };
+
+    auto matchOp = [&](size_t pos, const char* op, size_t opLen) -> bool {
+        if (pos + opLen > len) return false;
+        if (pos > 0 && !isDelim(pStream[pos - 1])) return false;
+        if (memcmp(pStream + pos, op, opLen) != 0) return false;
+        return (pos + opLen == len || isDelim(pStream[pos + opLen]));
+    };
+
+    auto skipWs = [&](size_t& p) {
+        while (p < len && (pStream[p] == ' ' || pStream[p] == '\t' || pStream[p] == '\r' || pStream[p] == '\n' || pStream[p] == '\f' || pStream[p] == '\0')) {
+            p++;
+        }
+    };
+
+    auto unescapeLiteralBytes = [&](size_t strStart, size_t strEnd, std::vector<uint8_t>& rawBytes) {
+        rawBytes.clear();
+        for (size_t k = strStart; k + 1 < strEnd; ++k) {
+            if (pStream[k] == '\\' && k + 1 < strEnd - 1) {
+                k++;
+                char ec = pStream[k];
+                if (ec == 'n') rawBytes.push_back('\n');
+                else if (ec == 'r') rawBytes.push_back('\r');
+                else if (ec == 't') rawBytes.push_back('\t');
+                else if (ec == 'b') rawBytes.push_back('\b');
+                else if (ec == 'f') rawBytes.push_back('\f');
+                else if (ec == '(' || ec == ')' || ec == '\\') rawBytes.push_back((uint8_t)ec);
+                else if (ec >= '0' && ec <= '7') {
+                    int oct = ec - '0';
+                    if (k + 1 < strEnd - 1 && pStream[k + 1] >= '0' && pStream[k + 1] <= '7') {
+                        oct = oct * 8 + (pStream[++k] - '0');
+                        if (k + 1 < strEnd - 1 && pStream[k + 1] >= '0' && pStream[k + 1] <= '7') {
+                            oct = oct * 8 + (pStream[++k] - '0');
+                        }
+                    }
+                    rawBytes.push_back((uint8_t)oct);
+                } else {
+                    rawBytes.push_back((uint8_t)ec);
+                }
+            } else {
+                rawBytes.push_back((uint8_t)pStream[k]);
+            }
+        }
+    };
+
+    auto decodeHexBytes = [&](size_t hexStart, size_t hexEnd, std::vector<uint8_t>& rawBytes) {
+        rawBytes.clear();
+        std::string hexStr;
+        hexStr.reserve(hexEnd - hexStart);
+        for (size_t h = hexStart; h < hexEnd; ++h) {
+            if (!isspace((unsigned char)pStream[h])) hexStr.push_back(pStream[h]);
+        }
+        if (hexStr.size() % 2 != 0) hexStr.push_back('0');
+        for (size_t h = 0; h + 1 < hexStr.size(); h += 2) {
+            char hbuf[3] = { hexStr[h], hexStr[h + 1], 0 };
+            rawBytes.push_back((uint8_t)strtoul(hbuf, nullptr, 16));
+        }
+    };
+
+    auto moveToNextLine = [&]() {
+        float newE = (-gs.leading) * tlm.c + tlm.e;
+        float newF = (-gs.leading) * tlm.d + tlm.f;
+        tlm.e = newE;
+        tlm.f = newF;
+        tm = tlm;
+        curX = tlm.e;
+        curY = tlm.f;
+    };
+
+    auto emitSyntheticSpace = [&]() {
+        if (outPage.fullText.empty() || outPage.fullText.back() == L' ') return;
+        D2D1_RECT_F spRect = { 0.0f, 0.0f, 0.0f, 0.0f };
+        for (auto it = outPage.chars.rbegin(); it != outPage.chars.rend(); ++it) {
+            if (it->rect.bottom > it->rect.top) {
+                spRect = D2D1::RectF(it->rect.right, it->rect.top, it->rect.right, it->rect.bottom);
+                break;
+            }
+        }
+        outPage.fullText.push_back(L' ');
+        outPage.chars.push_back({ L' ', spRect });
+    };
+
+    auto isArabicChar = [](wchar_t ch) -> bool {
+        return (ch >= 0x0600 && ch <= 0x06FF) ||
+               (ch >= 0xFB50 && ch <= 0xFDFF) ||
+               (ch >= 0xFE70 && ch <= 0xFEFF);
+    };
+
     auto EmitBytes = [&](const std::vector<uint8_t>& rawBytes, [[maybe_unused]] bool isHex) {
         if (rawBytes.empty()) return;
 
-        const PdfFontInfo* pFont = curFont;
-        bool is2Byte = curFontIs2Byte || (pFont && pFont->is2Byte);
+        const PdfFontInfo* pFont = gs.font;
+        bool is2Byte = gs.fontIs2Byte || (pFont && pFont->is2Byte);
         if (!is2Byte && isHex && rawBytes.size() >= 2 && (rawBytes.size() % 2 == 0) && rawBytes[0] == 0) {
             if (pFont && pFont->toUnicode.count(((uint32_t)rawBytes[0] << 8) | rawBytes[1])) {
                 is2Byte = true;
             }
         }
 
-        float fontScaleX = curFontSize * (curHScale / 100.0f) * std::hypot(tm.a, tm.b) * std::hypot(ctm.a, ctm.b);
-        float fontScaleY = curFontSize * std::hypot(tm.d, tm.c) * std::hypot(ctm.d, ctm.c);
-        if (fontScaleX <= 0.0f) fontScaleX = curFontSize;
-        if (fontScaleY <= 0.0f) fontScaleY = curFontSize;
+        const float hScaleFactor = gs.hScale / 100.0f;
+        const float fontScaleY = gs.fontSize * std::hypot(tm.d, tm.c) * std::hypot(gs.ctm.d, gs.ctm.c);
+        const float glyphH = (fontScaleY > 0.0f) ? fontScaleY : gs.fontSize;
+        const float unrotW = cropW * PDF_POINT_TO_DIP;
+        const float unrotH = cropH * PDF_POINT_TO_DIP;
 
         size_t bIdx = 0;
         while (bIdx < rawBytes.size()) {
@@ -3473,96 +3687,90 @@ void PdfParser::ParseContentStream(
             }
 
             float charWidthUnits = pFont ? pFont->GetCharWidth(charCode) : 500.0f;
-            if (charWidthUnits <= 0.0f) charWidthUnits = 500.0f;
+            if (charWidthUnits < 0.0f) charWidthUnits = 0.0f;
 
-            float glyphW = (charWidthUnits / 1000.0f) * fontScaleX;
-            float glyphH = fontScaleY;
-
-            float userX = 0.0f, userY = 0.0f;
-            ctm.Transform(curX, curY, userX, userY);
-
-            // 1. Position relative to CropBox / MediaBox origin (in points)
-            float relX = userX - cropX0;
-            float relY = userY - cropY0;
-            float yDownwards = cropH - relY;
-
-            // 2. Convert from PDF points (72 DPI) to Direct2D DIPs (96 DPI)
-            float dipX = relX * PDF_POINT_TO_DIP;
-            float baselineY = yDownwards * PDF_POINT_TO_DIP;
-            float dipW = glyphW * PDF_POINT_TO_DIP;
-            float dipH = glyphH * PDF_POINT_TO_DIP;
-
-            float top = baselineY - dipH * 0.88f;
-            float bottom = baselineY + dipH * 0.22f;
-            float left = dipX;
-            float right = dipX + dipW;
-
-            // 3. Handle Page Rotation if page is rotated
-            D2D1_RECT_F charRect;
-            float unrotW = cropW * PDF_POINT_TO_DIP;
-            float unrotH = cropH * PDF_POINT_TO_DIP;
-
-            if (rotate == 90) {
-                // Clockwise 90 degrees
-                charRect = D2D1::RectF(
-                    unrotH - bottom,
-                    left,
-                    unrotH - top,
-                    right
-                );
-            } else if (rotate == 180) {
-                // 180 degrees
-                charRect = D2D1::RectF(
-                    unrotW - right,
-                    unrotH - bottom,
-                    unrotW - left,
-                    unrotH - top
-                );
-            } else if (rotate == 270) {
-                // Clockwise 270 degrees
-                charRect = D2D1::RectF(
-                    top,
-                    unrotW - right,
-                    bottom,
-                    unrotW - left
-                );
-            } else {
-                charRect = D2D1::RectF(left, top, right, bottom);
-            }
-
-            float charAdv = (charWidthUnits / 1000.0f) * curFontSize * (curHScale / 100.0f) + curCharSpace;
-            if (!decodedStr.empty() && decodedStr[0] == L' ') {
-                charAdv += curWordSpace;
+            // ISO 32000-1 §9.4.4 glyph span & text advance in text space
+            float glyphSpan = (charWidthUnits / 1000.0f) * gs.fontSize * hScaleFactor;
+            float charAdv = glyphSpan + gs.charSpace * hScaleFactor;
+            if (!is2Byte && charCode == 32) {
+                charAdv += gs.wordSpace * hScaleFactor;
             }
 
             float advX = charAdv * tm.a;
             float advY = charAdv * tm.b;
 
-            // Skip characters clipped out by Form XObject BBox or too microscopic (< 2 DIPs)
-            if (curX < localClip.left || curX > localClip.right || curY < localClip.top || curY > localClip.bottom || glyphH < 2.0f || glyphW <= 0.0f) {
+            float riseX = gs.textRise * tm.c;
+            float riseY = gs.textRise * tm.d;
+            float userX0 = 0.0f, userY0 = 0.0f;
+            float userX1 = 0.0f, userY1 = 0.0f;
+            gs.ctm.Transform(curX + riseX, curY + riseY, userX0, userY0);
+            gs.ctm.Transform(curX + glyphSpan * tm.a + riseX, curY + glyphSpan * tm.b + riseY, userX1, userY1);
+
+            float dipX0 = (userX0 - cropX0) * PDF_POINT_TO_DIP;
+            float dipX1 = (userX1 - cropX0) * PDF_POINT_TO_DIP;
+            float baselineY = (cropH - (userY0 - cropY0)) * PDF_POINT_TO_DIP;
+            float dipH = glyphH * PDF_POINT_TO_DIP;
+
+            float left = (std::min)(dipX0, dipX1);
+            float right = (std::max)(dipX0, dipX1);
+            float top = baselineY - dipH * 0.88f;
+            float bottom = baselineY + dipH * 0.22f;
+
+            // Handle PDF /Rotate page orientation
+            D2D1_RECT_F charRect;
+            if (rotate == 90) {
+                charRect = D2D1::RectF(unrotH - bottom, left, unrotH - top, right);
+            } else if (rotate == 180) {
+                charRect = D2D1::RectF(unrotW - right, unrotH - bottom, unrotW - left, unrotH - top);
+            } else if (rotate == 270) {
+                charRect = D2D1::RectF(top, unrotW - right, bottom, unrotW - left);
+            } else {
+                charRect = D2D1::RectF(left, top, right, bottom);
+            }
+
+            // Skip characters clipped out by Form XObject BBox or microscopic (< 2 pts); keep zero-width marks!
+            if (curX < localClip.left || curX > localClip.right || curY < localClip.top || curY > localClip.bottom || glyphH < 2.0f) {
                 curX += advX;
                 curY += advY;
                 continue;
             }
 
-            for (size_t dIdx = 0; dIdx < decodedStr.size(); ++dIdx) {
-                wchar_t wch = decodedStr[dIdx];
+            // Filter out control characters while preserving printable glyphs
+            std::wstring emitChars;
+            emitChars.reserve(decodedStr.size());
+            for (wchar_t wch : decodedStr) {
                 if (wch == L'\0') continue;
-
                 if (wch < 32 && wch != L'\t' && wch != L'\n' && wch != L'\r') {
-                    if (charAdv > 0.1f) {
-                        wch = L' ';
-                    } else {
-                        continue;
-                    }
+                    if (charAdv > 0.1f) emitChars.push_back(L' ');
+                    continue;
                 }
+                emitChars.push_back(wch);
+            }
 
-                PdfTextChar tc;
-                tc.ch = wch;
-                tc.rect = charRect;
-
-                outPage.fullText.push_back(wch);
-                outPage.chars.push_back(tc);
+            if (emitChars.size() > 1 && (charRect.right > charRect.left)) {
+                bool isRtlLig = false;
+                for (wchar_t c : emitChars) {
+                    if (isArabicChar(c)) { isRtlLig = true; break; }
+                }
+                float sliceW = (charRect.right - charRect.left) / (float)emitChars.size();
+                for (size_t dIdx = 0; dIdx < emitChars.size(); ++dIdx) {
+                    float sLeft = isRtlLig
+                        ? (charRect.right - (float)(dIdx + 1) * sliceW)
+                        : (charRect.left + (float)dIdx * sliceW);
+                    PdfTextChar tc;
+                    tc.ch = emitChars[dIdx];
+                    tc.rect = D2D1::RectF(sLeft, charRect.top, sLeft + sliceW, charRect.bottom);
+                    outPage.fullText.push_back(tc.ch);
+                    outPage.chars.push_back(tc);
+                }
+            } else {
+                for (wchar_t wch : emitChars) {
+                    PdfTextChar tc;
+                    tc.ch = wch;
+                    tc.rect = charRect;
+                    outPage.fullText.push_back(wch);
+                    outPage.chars.push_back(tc);
+                }
             }
 
             curX += advX;
@@ -3571,31 +3779,60 @@ void PdfParser::ParseContentStream(
     };
 
     while (i < len) {
-        while (i < len && (pStream[i] == ' ' || pStream[i] == '\t' || pStream[i] == '\r' || pStream[i] == '\n')) i++;
+        skipWs(i);
         if (i >= len) break;
 
-        // Save graphics state 'q' (capped at 32 depth per ISO 32000-1 Annex C / SEC-07)
+        // Skip PDF comments ('%' to end of line)
+        if (pStream[i] == '%') {
+            while (i < len && pStream[i] != '\r' && pStream[i] != '\n') i++;
+            continue;
+        }
+
+        // Skip inline dictionaries (e.g. marked-content /Span << /MCID 0 /Lang (ar-SA) >> BDC)
+        if (i + 1 < len && pStream[i] == '<' && pStream[i + 1] == '<') {
+            int dDepth = 1;
+            i += 2;
+            while (i < len && dDepth > 0) {
+                if (pStream[i] == '(') {
+                    i++;
+                    int pDepth = 1;
+                    while (i < len && pDepth > 0) {
+                        if (pStream[i] == '\\' && i + 1 < len) { i += 2; continue; }
+                        if (pStream[i] == '(') pDepth++;
+                        else if (pStream[i] == ')') pDepth--;
+                        i++;
+                    }
+                    continue;
+                }
+                if (i + 1 < len && pStream[i] == '<' && pStream[i + 1] == '<') { dDepth++; i += 2; }
+                else if (i + 1 < len && pStream[i] == '>' && pStream[i + 1] == '>') { dDepth--; i += 2; }
+                else i++;
+            }
+            continue;
+        }
+
+        // Save full graphics + text state 'q' (capped at 32 depth per ISO 32000-1 Annex C / SEC-07)
         constexpr size_t kMaxGraphicsStateDepth = 32;
-        if (pStream[i] == 'q' && (i + 1 >= len || pStream[i + 1] == ' ' || pStream[i + 1] == '\t' || pStream[i + 1] == '\r' || pStream[i + 1] == '\n')) {
-            if (ctmStack.size() < kMaxGraphicsStateDepth) {
-                ctmStack.push_back(ctm);
+        if (matchOp(i, "q", 1)) {
+            if (gsStack.size() < kMaxGraphicsStateDepth) {
+                gsStack.push_back(gs);
             }
             i++;
             continue;
         }
 
-        // Restore graphics state 'Q'
-        if (pStream[i] == 'Q' && (i + 1 >= len || pStream[i + 1] == ' ' || pStream[i + 1] == '\t' || pStream[i + 1] == '\r' || pStream[i + 1] == '\n')) {
-            if (!ctmStack.empty()) {
-                ctm = ctmStack.back();
-                ctmStack.pop_back();
+        // Restore full graphics + text state 'Q'
+        if (matchOp(i, "Q", 1)) {
+            if (!gsStack.empty()) {
+                gs = gsStack.back();
+                gsStack.pop_back();
             }
             i++;
             continue;
         }
 
         // Matrix concatenation 'cm'
-        if (i + 2 <= len && pStream[i] == 'c' && pStream[i + 1] == 'm' && (i + 2 >= len || pStream[i + 2] == ' ' || pStream[i + 2] == '\t' || pStream[i + 2] == '\r' || pStream[i + 2] == '\n')) {
+        if (matchOp(i, "cm", 2)) {
             auto vals = GetPrecedingNumericTokens(pStream, i, 6);
             if (vals.count >= 6) {
                 Matrix2D m{
@@ -3606,14 +3843,14 @@ void PdfParser::ParseContentStream(
                     vals.values[vals.count - 2],
                     vals.values[vals.count - 1]
                 };
-                ctm = m.Multiply(ctm);
+                gs.ctm = m.Multiply(gs.ctm);
             }
             i += 2;
             continue;
         }
 
         // Begin text object 'BT'
-        if (pStream[i] == 'B' && i + 1 < len && pStream[i + 1] == 'T') {
+        if (matchOp(i, "BT", 2)) {
             inText = true;
             tm = Matrix2D::Identity();
             tlm = Matrix2D::Identity();
@@ -3624,35 +3861,29 @@ void PdfParser::ParseContentStream(
         }
 
         // End text object 'ET'
-        if (pStream[i] == 'E' && i + 1 < len && pStream[i + 1] == 'T') {
+        if (matchOp(i, "ET", 2)) {
             inText = false;
-            if (!outPage.fullText.empty() && outPage.fullText.back() != L' ') {
-                outPage.fullText.push_back(L' ');
-                outPage.chars.push_back({ L' ', D2D1::RectF(curX, 0, curX, 0) });
-            }
+            emitSyntheticSpace();
             i += 2;
             continue;
         }
 
         // XObject invocation: "/Name Do" (SEC-11)
         constexpr uint32_t kMaxFormXObjectInvocations = 1024;
-        if (!inText && pStream[i] == '/' && recursionDepth < 4 && *pDoCount < kMaxFormXObjectInvocations) {
+        if (!inText && pStream[i] == '/') {
             size_t nStart = i + 1;
             size_t nEnd = nStart;
-            while (nEnd < len && pStream[nEnd] != ' ' && pStream[nEnd] != '\t' && pStream[nEnd] != '\r' && pStream[nEnd] != '\n' && pStream[nEnd] != '/') nEnd++;
+            while (nEnd < len && !isDelim(pStream[nEnd])) nEnd++;
             std::string xName(pStream + nStart, nEnd - nStart);
             size_t opPos = nEnd;
-            while (opPos < len && (pStream[opPos] == ' ' || pStream[opPos] == '\t' || pStream[opPos] == '\r' || pStream[opPos] == '\n')) opPos++;
-            if (opPos + 2 <= len && pStream[opPos] == 'D' && pStream[opPos + 1] == 'o' &&
-                (opPos + 2 >= len || pStream[opPos + 2] == ' ' || pStream[opPos + 2] == '\t' || pStream[opPos + 2] == '\r' || pStream[opPos + 2] == '\n')) {
+            skipWs(opPos);
+            if (recursionDepth < 4 && *pDoCount < kMaxFormXObjectInvocations && matchOp(opPos, "Do", 2)) {
                 auto itX = xobjects.find(xName);
                 if (itX != xobjects.end()) {
                     uint32_t xObjId = itX->second;
-                    // Cycle detection: skip if already active in current call chain
                     if (std::find(pActiveForms->begin(), pActiveForms->end(), xObjId) == pActiveForms->end()) {
                         std::string xDict = GetObjectString(xObjId);
                         if (xDict.find("/Subtype /Form") != std::string::npos || xDict.find("/Subtype/Form") != std::string::npos) {
-                            // Check for Form /Matrix
                             Matrix2D formMat = Matrix2D::Identity();
                             size_t matPos = xDict.find("/Matrix");
                             if (matPos != std::string::npos) {
@@ -3667,9 +3898,8 @@ void PdfParser::ParseContentStream(
                                     }
                                 }
                             }
-                            Matrix2D formCtm = formMat.Multiply(ctm);
+                            Matrix2D formCtm = formMat.Multiply(gs.ctm);
 
-                            // Read Form BBox if present
                             D2D1_RECT_F formBBox = { -1e9f, -1e9f, 1e9f, 1e9f };
                             size_t bbPos = xDict.find("/BBox");
                             if (bbPos != std::string::npos) {
@@ -3681,23 +3911,20 @@ void PdfParser::ParseContentStream(
                                     float bx0 = 0, by0 = 0, bx1 = 0, by1 = 0;
                                     if (bss >> bx0 >> by0 >> bx1 >> by1) {
                                         formBBox = D2D1::RectF(
-                                            std::min(bx0, bx1) - 1.0f,
-                                            std::min(by0, by1) - 1.0f,
-                                            std::max(bx0, bx1) + 1.0f,
-                                            std::max(by0, by1) + 1.0f
+                                            (std::min)(bx0, bx1) - 1.0f,
+                                            (std::min)(by0, by1) - 1.0f,
+                                            (std::max)(bx0, bx1) + 1.0f,
+                                            (std::max)(by0, by1) + 1.0f
                                         );
                                     }
                                 }
                             }
 
-                            // Inherit fonts and merge with Form XObject fonts
                             auto formFonts = fonts;
                             auto childFonts = ExtractPageFonts(xDict);
                             for (auto& cf : childFonts) {
                                 formFonts[cf.first] = std::move(cf.second);
                             }
-
-                            // Child XObjects
                             auto childXObjects = ExtractPageXObjects(xDict);
 
                             std::vector<uint8_t> formStream;
@@ -3713,6 +3940,9 @@ void PdfParser::ParseContentStream(
                 i = opPos + 2;
                 continue;
             }
+            // Advance past the entire /Name token so names like /Tc1 never match operators
+            i = nEnd;
+            continue;
         }
 
         if (inText) {
@@ -3720,36 +3950,39 @@ void PdfParser::ParseContentStream(
             if (pStream[i] == '/') {
                 size_t fnStart = i + 1;
                 size_t fnEnd = fnStart;
-                while (fnEnd < len && pStream[fnEnd] != ' ' && pStream[fnEnd] != '\t' && pStream[fnEnd] != '\r' && pStream[fnEnd] != '\n') fnEnd++;
+                while (fnEnd < len && !isDelim(pStream[fnEnd])) fnEnd++;
                 std::string fName(pStream + fnStart, fnEnd - fnStart);
                 size_t szStart = fnEnd;
-                while (szStart < len && (pStream[szStart] == ' ' || pStream[szStart] == '\t' || pStream[szStart] == '\r' || pStream[szStart] == '\n')) szStart++;
+                skipWs(szStart);
                 char* pEnd = nullptr;
                 float fSize = (float)strtod(pStream + szStart, &pEnd);
                 if (pEnd && pEnd != pStream + szStart) {
                     size_t opPos = pEnd - pStream;
-                    while (opPos < len && (pStream[opPos] == ' ' || pStream[opPos] == '\t' || pStream[opPos] == '\r' || pStream[opPos] == '\n')) opPos++;
-                    if (opPos + 2 <= len && pStream[opPos] == 'T' && pStream[opPos + 1] == 'f') {
+                    skipWs(opPos);
+                    if (matchOp(opPos, "Tf", 2)) {
                         curFontName = fName;
                         auto itF = fonts.find(curFontName);
-                        curFont = (itF != fonts.end()) ? &itF->second : nullptr;
-                        curFontIs2Byte = curFont && (
-                            curFont->is2Byte ||
-                            curFont->subtype == "Type0" ||
-                            curFont->subtype.find("CID") != std::string::npos ||
-                            curFont->baseFont.find("CID") != std::string::npos ||
-                            curFont->baseFont.find("Identity") != std::string::npos ||
-                            !curFont->cidWidths.empty()
+                        gs.font = (itF != fonts.end()) ? &itF->second : nullptr;
+                        gs.fontIs2Byte = gs.font && (
+                            gs.font->is2Byte ||
+                            gs.font->subtype == "Type0" ||
+                            gs.font->subtype.find("CID") != std::string::npos ||
+                            gs.font->baseFont.find("CID") != std::string::npos ||
+                            gs.font->baseFont.find("Identity") != std::string::npos ||
+                            !gs.font->cidWidths.empty()
                         );
-                        if (fSize > 0.1f) curFontSize = fSize;
+                        if (fSize > 0.1f) gs.fontSize = fSize;
                         i = opPos + 2;
                         continue;
                     }
                 }
+                // Advance past entire /Name token so /Tc1, /Tc3 never trigger fake 'Tc'
+                i = fnEnd;
+                continue;
             }
 
             // Text matrix: "a b c d e f Tm"
-            if (i + 2 <= len && pStream[i] == 'T' && pStream[i + 1] == 'm') {
+            if (matchOp(i, "Tm", 2)) {
                 auto vals = GetPrecedingNumericTokens(pStream, i, 6);
                 if (vals.count >= 6) {
                     tm.a = vals.values[vals.count - 6];
@@ -3767,13 +4000,13 @@ void PdfParser::ParseContentStream(
             }
 
             // Translation operator: "tx ty Td" or "tx ty TD"
-            if (i + 2 <= len && pStream[i] == 'T' && (pStream[i + 1] == 'd' || pStream[i + 1] == 'D')) {
+            if (matchOp(i, "Td", 2) || matchOp(i, "TD", 2)) {
                 bool isTD = (pStream[i + 1] == 'D');
                 auto vals = GetPrecedingNumericTokens(pStream, i, 2);
                 if (vals.count >= 2) {
                     float tx = vals.values[vals.count - 2];
                     float ty = vals.values[vals.count - 1];
-                    if (isTD) curLeading = -ty;
+                    if (isTD) gs.leading = -ty;
 
                     float newE = tx * tlm.a + ty * tlm.c + tlm.e;
                     float newF = tx * tlm.b + ty * tlm.d + tlm.f;
@@ -3788,51 +4021,53 @@ void PdfParser::ParseContentStream(
             }
 
             // Move to start of next line: "T*"
-            if (i + 2 <= len && pStream[i] == 'T' && pStream[i + 1] == '*') {
-                float newE = (-curLeading) * tlm.c + tlm.e;
-                float newF = (-curLeading) * tlm.d + tlm.f;
-                tlm.e = newE;
-                tlm.f = newF;
-                tm = tlm;
-                curX = tlm.e;
-                curY = tlm.f;
+            if (matchOp(i, "T*", 2)) {
+                moveToNextLine();
                 i += 2;
                 continue;
             }
 
             // Character spacing: "charSpace Tc"
-            if (i + 2 <= len && pStream[i] == 'T' && pStream[i + 1] == 'c') {
+            if (matchOp(i, "Tc", 2)) {
                 auto vals = GetPrecedingNumericTokens(pStream, i, 1);
-                if (vals.count > 0) curCharSpace = vals.values[vals.count - 1];
+                if (vals.count > 0) gs.charSpace = vals.values[vals.count - 1];
                 i += 2;
                 continue;
             }
 
             // Word spacing: "wordSpace Tw"
-            if (i + 2 <= len && pStream[i] == 'T' && pStream[i + 1] == 'w') {
+            if (matchOp(i, "Tw", 2)) {
                 auto vals = GetPrecedingNumericTokens(pStream, i, 1);
-                if (vals.count > 0) curWordSpace = vals.values[vals.count - 1];
+                if (vals.count > 0) gs.wordSpace = vals.values[vals.count - 1];
                 i += 2;
                 continue;
             }
 
             // Horizontal scaling: "scale Tz"
-            if (i + 2 <= len && pStream[i] == 'T' && pStream[i + 1] == 'z') {
+            if (matchOp(i, "Tz", 2)) {
                 auto vals = GetPrecedingNumericTokens(pStream, i, 1);
-                if (vals.count > 0) curHScale = vals.values[vals.count - 1];
+                if (vals.count > 0) gs.hScale = vals.values[vals.count - 1];
                 i += 2;
                 continue;
             }
 
             // Text leading: "leading TL"
-            if (i + 2 <= len && pStream[i] == 'T' && pStream[i + 1] == 'L') {
+            if (matchOp(i, "TL", 2)) {
                 auto vals = GetPrecedingNumericTokens(pStream, i, 1);
-                if (vals.count > 0) curLeading = vals.values[vals.count - 1];
+                if (vals.count > 0) gs.leading = vals.values[vals.count - 1];
                 i += 2;
                 continue;
             }
 
-            // Literal string Tj: "(text) Tj"
+            // Text rise: "rise Ts"
+            if (matchOp(i, "Ts", 2)) {
+                auto vals = GetPrecedingNumericTokens(pStream, i, 1);
+                if (vals.count > 0) gs.textRise = vals.values[vals.count - 1];
+                i += 2;
+                continue;
+            }
+
+            // Literal string: "(text) Tj", "(text) '", "aw ac (text) \""
             if (pStream[i] == '(') {
                 size_t strStart = i + 1;
                 size_t strEnd = strStart;
@@ -3848,65 +4083,74 @@ void PdfParser::ParseContentStream(
                 }
 
                 size_t opPos = strEnd;
-                while (opPos < len && (pStream[opPos] == ' ' || pStream[opPos] == '\t' || pStream[opPos] == '\r' || pStream[opPos] == '\n')) opPos++;
-                if (opPos + 2 <= len && pStream[opPos] == 'T' && pStream[opPos + 1] == 'j') {
-                    // Unescape literal bytes
+                skipWs(opPos);
+                if (matchOp(opPos, "Tj", 2)) {
                     std::vector<uint8_t> rawBytes;
-                    for (size_t k = strStart; k + 1 < strEnd; ++k) {
-                        if (pStream[k] == '\\' && k + 1 < strEnd - 1) {
-                            k++;
-                            char ec = pStream[k];
-                            if (ec == 'n') rawBytes.push_back('\n');
-                            else if (ec == 'r') rawBytes.push_back('\r');
-                            else if (ec == 't') rawBytes.push_back('\t');
-                            else if (ec == 'b') rawBytes.push_back('\b');
-                            else if (ec == 'f') rawBytes.push_back('\f');
-                            else if (ec == '(' || ec == ')' || ec == '\\') rawBytes.push_back((uint8_t)ec);
-                            else if (ec >= '0' && ec <= '7') {
-                                int oct = ec - '0';
-                                if (k + 1 < strEnd - 1 && pStream[k + 1] >= '0' && pStream[k + 1] <= '7') {
-                                    oct = oct * 8 + (pStream[++k] - '0');
-                                    if (k + 1 < strEnd - 1 && pStream[k + 1] >= '0' && pStream[k + 1] <= '7') {
-                                        oct = oct * 8 + (pStream[++k] - '0');
-                                    }
-                                }
-                                rawBytes.push_back((uint8_t)oct);
-                            } else {
-                                rawBytes.push_back((uint8_t)ec);
-                            }
-                        } else {
-                            rawBytes.push_back((uint8_t)pStream[k]);
-                        }
-                    }
+                    unescapeLiteralBytes(strStart, strEnd, rawBytes);
                     EmitBytes(rawBytes, false);
                     i = opPos + 2;
                     continue;
+                } else if (opPos < len && pStream[opPos] == '\'' && (opPos + 1 == len || isDelim(pStream[opPos + 1]))) {
+                    moveToNextLine();
+                    std::vector<uint8_t> rawBytes;
+                    unescapeLiteralBytes(strStart, strEnd, rawBytes);
+                    EmitBytes(rawBytes, false);
+                    i = opPos + 1;
+                    continue;
+                } else if (opPos < len && pStream[opPos] == '"' && (opPos + 1 == len || isDelim(pStream[opPos + 1]))) {
+                    auto vals = GetPrecedingNumericTokens(pStream, i, 2);
+                    if (vals.count >= 2) {
+                        gs.wordSpace = vals.values[vals.count - 2];
+                        gs.charSpace = vals.values[vals.count - 1];
+                    }
+                    moveToNextLine();
+                    std::vector<uint8_t> rawBytes;
+                    unescapeLiteralBytes(strStart, strEnd, rawBytes);
+                    EmitBytes(rawBytes, false);
+                    i = opPos + 1;
+                    continue;
                 }
+                // Always skip past literal string so embedded text never triggers operators
+                i = strEnd;
+                continue;
             }
 
-            // Hex string Tj: "<hex> Tj"
+            // Hex string: "<hex> Tj", "<hex> '", "aw ac <hex> \""
             if (pStream[i] == '<' && i + 1 < len && pStream[i + 1] != '<') {
                 size_t hexStart = i + 1;
                 size_t hexEnd = hexStart;
                 while (hexEnd < len && pStream[hexEnd] != '>') hexEnd++;
                 if (hexEnd < len) {
                     size_t opPos = hexEnd + 1;
-                    while (opPos < len && (pStream[opPos] == ' ' || pStream[opPos] == '\t' || pStream[opPos] == '\r' || pStream[opPos] == '\n')) opPos++;
-                    if (opPos + 2 <= len && pStream[opPos] == 'T' && pStream[opPos + 1] == 'j') {
+                    skipWs(opPos);
+                    if (matchOp(opPos, "Tj", 2)) {
                         std::vector<uint8_t> rawBytes;
-                        std::string hexStr;
-                        for (size_t h = hexStart; h < hexEnd; ++h) {
-                            if (!isspace((unsigned char)pStream[h])) hexStr.push_back(pStream[h]);
-                        }
-                        if (hexStr.size() % 2 != 0) hexStr.push_back('0');
-                        for (size_t h = 0; h + 1 < hexStr.size(); h += 2) {
-                            char hbuf[3] = { hexStr[h], hexStr[h + 1], 0 };
-                            rawBytes.push_back((uint8_t)strtoul(hbuf, nullptr, 16));
-                        }
+                        decodeHexBytes(hexStart, hexEnd, rawBytes);
                         EmitBytes(rawBytes, true);
                         i = opPos + 2;
                         continue;
+                    } else if (opPos < len && pStream[opPos] == '\'' && (opPos + 1 == len || isDelim(pStream[opPos + 1]))) {
+                        moveToNextLine();
+                        std::vector<uint8_t> rawBytes;
+                        decodeHexBytes(hexStart, hexEnd, rawBytes);
+                        EmitBytes(rawBytes, true);
+                        i = opPos + 1;
+                        continue;
+                    } else if (opPos < len && pStream[opPos] == '"' && (opPos + 1 == len || isDelim(pStream[opPos + 1]))) {
+                        auto vals = GetPrecedingNumericTokens(pStream, i, 2);
+                        if (vals.count >= 2) {
+                            gs.wordSpace = vals.values[vals.count - 2];
+                            gs.charSpace = vals.values[vals.count - 1];
+                        }
+                        moveToNextLine();
+                        std::vector<uint8_t> rawBytes;
+                        decodeHexBytes(hexStart, hexEnd, rawBytes);
+                        EmitBytes(rawBytes, true);
+                        i = opPos + 1;
+                        continue;
                     }
+                    i = hexEnd + 1;
+                    continue;
                 }
             }
 
@@ -3933,11 +4177,12 @@ void PdfParser::ParseContentStream(
                 }
 
                 size_t opPos = arrEnd;
-                while (opPos < len && (pStream[opPos] == ' ' || pStream[opPos] == '\t' || pStream[opPos] == '\r' || pStream[opPos] == '\n')) opPos++;
-                if (opPos + 2 <= len && pStream[opPos] == 'T' && pStream[opPos + 1] == 'J') {
+                skipWs(opPos);
+                if (matchOp(opPos, "TJ", 2)) {
                     size_t k = arrStart;
+                    std::vector<uint8_t> rawBytes;
                     while (k < arrEnd - 1) {
-                        while (k < arrEnd - 1 && (pStream[k] == ' ' || pStream[k] == '\t' || pStream[k] == '\r' || pStream[k] == '\n')) k++;
+                        skipWs(k);
                         if (k >= arrEnd - 1) break;
 
                         if (pStream[k] == '(') {
@@ -3950,61 +4195,25 @@ void PdfParser::ParseContentStream(
                                 else if (pStream[pEnd] == ')') pDepth--;
                                 pEnd++;
                             }
-                            std::vector<uint8_t> rawBytes;
-                            for (size_t c = pStart; c + 1 < pEnd; ++c) {
-                                if (pStream[c] == '\\' && c + 1 < pEnd - 1) {
-                                    c++;
-                                    char ec = pStream[c];
-                                    if (ec == 'n') rawBytes.push_back('\n');
-                                    else if (ec == 'r') rawBytes.push_back('\r');
-                                    else if (ec == 't') rawBytes.push_back('\t');
-                                    else if (ec == 'b') rawBytes.push_back('\b');
-                                    else if (ec == 'f') rawBytes.push_back('\f');
-                                    else if (ec == '(' || ec == ')' || ec == '\\') rawBytes.push_back((uint8_t)ec);
-                                    else if (ec >= '0' && ec <= '7') {
-                                        int oct = ec - '0';
-                                        if (c + 1 < pEnd - 1 && pStream[c + 1] >= '0' && pStream[c + 1] <= '7') {
-                                            oct = oct * 8 + (pStream[++c] - '0');
-                                            if (c + 1 < pEnd - 1 && pStream[c + 1] >= '0' && pStream[c + 1] <= '7') {
-                                                oct = oct * 8 + (pStream[++c] - '0');
-                                            }
-                                        }
-                                        rawBytes.push_back((uint8_t)oct);
-                                    } else {
-                                        rawBytes.push_back((uint8_t)ec);
-                                    }
-                                } else {
-                                    rawBytes.push_back((uint8_t)pStream[c]);
-                                }
-                            }
+                            unescapeLiteralBytes(pStart, pEnd, rawBytes);
                             EmitBytes(rawBytes, false);
                             k = pEnd;
                         } else if (pStream[k] == '<' && k + 1 < arrEnd - 1 && pStream[k + 1] != '<') {
                             size_t hStart = k + 1;
                             size_t hEnd = hStart;
                             while (hEnd < arrEnd - 1 && pStream[hEnd] != '>') hEnd++;
-                            std::vector<uint8_t> rawBytes;
-                            std::string hexStr;
-                            for (size_t h = hStart; h < hEnd; ++h) {
-                                if (!isspace((unsigned char)pStream[h])) hexStr.push_back(pStream[h]);
-                            }
-                            if (hexStr.size() % 2 != 0) hexStr.push_back('0');
-                            for (size_t h = 0; h + 1 < hexStr.size(); h += 2) {
-                                char hbuf[3] = { hexStr[h], hexStr[h + 1], 0 };
-                                rawBytes.push_back((uint8_t)strtoul(hbuf, nullptr, 16));
-                            }
+                            decodeHexBytes(hStart, hEnd, rawBytes);
                             EmitBytes(rawBytes, true);
                             k = hEnd + 1;
                         } else {
                             char* pEnd = nullptr;
                             float kern = (float)strtod(pStream + k, &pEnd);
                             if (pEnd && pEnd != pStream + k) {
-                                float kAdv = -(kern / 1000.0f) * curFontSize * (curHScale / 100.0f);
+                                float kAdv = -(kern / 1000.0f) * gs.fontSize * (gs.hScale / 100.0f);
                                 curX += kAdv * tm.a;
                                 curY += kAdv * tm.b;
-                                if (kern < -250.0f && !outPage.fullText.empty() && outPage.fullText.back() != L' ') {
-                                    outPage.fullText.push_back(L' ');
-                                    outPage.chars.push_back({ L' ', D2D1::RectF(curX, 0, curX, 0) });
+                                if (kern < -250.0f) {
+                                    emitSyntheticSpace();
                                 }
                                 k = pEnd - pStream;
                             } else {
@@ -4015,6 +4224,27 @@ void PdfParser::ParseContentStream(
                     i = opPos + 2;
                     continue;
                 }
+                i = arrEnd;
+                continue;
+            }
+        } else {
+            // Outside BT..ET: also skip literal strings and hex strings cleanly
+            if (pStream[i] == '(') {
+                i++;
+                int pDepth = 1;
+                while (i < len && pDepth > 0) {
+                    if (pStream[i] == '\\' && i + 1 < len) { i += 2; continue; }
+                    if (pStream[i] == '(') pDepth++;
+                    else if (pStream[i] == ')') pDepth--;
+                    i++;
+                }
+                continue;
+            }
+            if (pStream[i] == '<' && i + 1 < len && pStream[i + 1] != '<') {
+                i++;
+                while (i < len && pStream[i] != '>') i++;
+                if (i < len) i++;
+                continue;
             }
         }
 

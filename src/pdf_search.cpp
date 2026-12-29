@@ -514,14 +514,18 @@ void PopulatePageTextFromOcr(const OcrPageItem& ocrPage, PdfPageText& outPageTex
 
     for (const auto& wd : ocrPage.words) {
         if (wd.text.empty()) continue;
-        float charW = (wd.dipRect.right - wd.dipRect.left) / (float)(std::max)(1ULL, (unsigned long long)wd.text.size());
+        const bool isRtl = HasArabicLetters(wd.text);
+        const float charW = (wd.dipRect.right - wd.dipRect.left) / (float)(std::max)(1ULL, (unsigned long long)wd.text.size());
         for (size_t ci = 0; ci < wd.text.size(); ++ci) {
-            float cx = wd.dipRect.left + ci * charW;
+            float cLeft = isRtl
+                ? (wd.dipRect.right - (float)(ci + 1) * charW)
+                : (wd.dipRect.left + (float)ci * charW);
             outPageText.fullText.push_back(wd.text[ci]);
-            outPageText.chars.push_back({ wd.text[ci], D2D1::RectF(cx, wd.dipRect.top, cx + charW, wd.dipRect.bottom) });
+            outPageText.chars.push_back({ wd.text[ci], D2D1::RectF(cLeft, wd.dipRect.top, cLeft + charW, wd.dipRect.bottom) });
         }
+        float spaceX = isRtl ? wd.dipRect.left : wd.dipRect.right;
         outPageText.fullText.push_back(L' ');
-        outPageText.chars.push_back({ L' ', D2D1::RectF(wd.dipRect.right, wd.dipRect.top, wd.dipRect.right + 4.0f, wd.dipRect.bottom) });
+        outPageText.chars.push_back({ L' ', D2D1::RectF(spaceX, wd.dipRect.top, spaceX, wd.dipRect.bottom) });
     }
     outPageText.hasDigitalText = !outPageText.chars.empty();
     PdfParser::DetectPlaintextLinks(outPageText);
@@ -666,6 +670,51 @@ void PdfSearchEngine::SearchWorker(
                 if (!pageText.fullText.empty() && !pageText.chars.empty()) {
                     std::vector<SearchMatch> pageMatches;
 
+                    auto buildMatchLineRects = [&](size_t cMin, size_t cMax, std::vector<D2D1_RECT_F>& outRects, D2D1_RECT_F& outBounds) {
+                        outRects.clear();
+                        D2D1_RECT_F curLine = { 1e9f, 1e9f, -1e9f, -1e9f };
+                        float curLineTop = -9999.0f;
+                        float overallMinX = 1e9f, overallMinY = 1e9f, overallMaxX = -1e9f, overallMaxY = -1e9f;
+
+                        for (size_t c = cMin; c <= cMax && c < pageText.chars.size(); ++c) {
+                            const auto& r = pageText.chars[c].rect;
+                            if (r.right <= r.left || r.bottom <= r.top) continue;
+
+                            overallMinX = (std::min)(overallMinX, r.left);
+                            overallMinY = (std::min)(overallMinY, r.top);
+                            overallMaxX = (std::max)(overallMaxX, r.right);
+                            overallMaxY = (std::max)(overallMaxY, r.bottom);
+
+                            if (curLineTop < -9000.0f) {
+                                curLineTop = r.top;
+                                curLine = r;
+                            } else {
+                                bool sameLine = (std::abs(r.top - curLineTop) <= 6.0f) &&
+                                                (std::abs(r.bottom - curLine.bottom) <= 8.0f);
+                                float hGap = (std::max)(18.0f, (curLine.bottom - curLine.top) * 1.5f);
+                                bool horizAdjacent = (r.left <= curLine.right + hGap) &&
+                                                     (r.right >= curLine.left - hGap);
+                                if (!sameLine || !horizAdjacent) {
+                                    if (curLine.right > curLine.left && curLine.bottom > curLine.top) {
+                                        outRects.push_back(D2D1::RectF(curLine.left - 1.0f, curLine.top - 0.5f, curLine.right + 1.0f, curLine.bottom + 0.5f));
+                                    }
+                                    curLineTop = r.top;
+                                    curLine = r;
+                                } else {
+                                    curLine.left = (std::min)(curLine.left, r.left);
+                                    curLine.top = (std::min)(curLine.top, r.top);
+                                    curLine.right = (std::max)(curLine.right, r.right);
+                                    curLine.bottom = (std::max)(curLine.bottom, r.bottom);
+                                }
+                            }
+                        }
+
+                        if (curLine.right > curLine.left && curLine.bottom > curLine.top) {
+                            outRects.push_back(D2D1::RectF(curLine.left - 1.0f, curLine.top - 0.5f, curLine.right + 1.0f, curLine.bottom + 0.5f));
+                        }
+                        outBounds = D2D1::RectF(overallMinX - 1.0f, overallMinY - 0.5f, overallMaxX + 1.0f, overallMaxY + 0.5f);
+                    };
+
                     bool isPageArabic = isQueryArabic || (queryHasDigits && ContainsArabic(pageText.fullText));
 
                     if (isPageArabic) {
@@ -684,57 +733,23 @@ void PdfSearchEngine::SearchWorker(
                                 if (m_cancelToken) break;
                                 size_t matchLen = qFwd.size();
                                 if (pos >= charMap.size() || pos + matchLen - 1 >= charMap.size()) {
-                                    pos += std::max(1ULL, (unsigned long long)matchLen);
+                                    pos += (std::max)(1ULL, (unsigned long long)matchLen);
                                     continue;
                                 }
 
                                 size_t origStart = charMap[pos];
                                 size_t origEnd = charMap[pos + matchLen - 1];
-                                size_t cMin = std::min(origStart, origEnd);
-                                size_t cMax = std::max(origStart, origEnd);
+                                size_t cMin = (std::min)(origStart, origEnd);
+                                size_t cMax = (std::max)(origStart, origEnd);
 
-                                // Group matching characters into line rectangles
                                 std::vector<D2D1_RECT_F> lineRects;
-                                D2D1_RECT_F curLine = { 1e9f, 1e9f, -1e9f, -1e9f };
-                                float curLineTop = -9999.0f;
-                                float overallMinX = 1e9f, overallMinY = 1e9f, overallMaxX = -1e9f, overallMaxY = -1e9f;
-
-                                for (size_t c = cMin; c <= cMax && c < pageText.chars.size(); ++c) {
-                                    const auto& r = pageText.chars[c].rect;
-                                    if (r.right <= r.left || r.bottom <= r.top) continue;
-
-                                    overallMinX = std::min(overallMinX, r.left);
-                                    overallMinY = std::min(overallMinY, r.top);
-                                    overallMaxX = std::max(overallMaxX, r.right);
-                                    overallMaxY = std::max(overallMaxY, r.bottom);
-
-                                    if (curLineTop < -9000.0f) {
-                                        curLineTop = r.top;
-                                        curLine = r;
-                                    } else if (std::abs(r.top - curLineTop) > 6.0f) {
-                                        // Different line
-                                        if (curLine.right > curLine.left && curLine.bottom > curLine.top) {
-                                            lineRects.push_back(D2D1::RectF(curLine.left - 1.0f, curLine.top - 0.5f, curLine.right + 1.0f, curLine.bottom + 0.5f));
-                                        }
-                                        curLineTop = r.top;
-                                        curLine = r;
-                                    } else {
-                                        // Same line
-                                        curLine.left = std::min(curLine.left, r.left);
-                                        curLine.top = std::min(curLine.top, r.top);
-                                        curLine.right = std::max(curLine.right, r.right);
-                                        curLine.bottom = std::max(curLine.bottom, r.bottom);
-                                    }
-                                }
-
-                                if (curLine.right > curLine.left && curLine.bottom > curLine.top) {
-                                    lineRects.push_back(D2D1::RectF(curLine.left - 1.0f, curLine.top - 0.5f, curLine.right + 1.0f, curLine.bottom + 0.5f));
-                                }
+                                D2D1_RECT_F overallBounds = {};
+                                buildMatchLineRects(cMin, cMax, lineRects, overallBounds);
 
                                 if (!lineRects.empty()) {
                                     SearchMatch match;
                                     match.pageIndex = p;
-                                    match.pageRect = D2D1::RectF(overallMinX - 1.0f, overallMinY - 0.5f, overallMaxX + 1.0f, overallMaxY + 0.5f);
+                                    match.pageRect = overallBounds;
                                     match.rects = std::move(lineRects);
                                     match.matchedText = pageText.fullText.substr(cMin, cMax - cMin + 1);
                                     match.coordRotationTurns = pageText.coordinateRotationTurns;
@@ -742,7 +757,7 @@ void PdfSearchEngine::SearchWorker(
                                     pageMatches.push_back(std::move(match));
                                 }
 
-                                pos += std::max(1ULL, (unsigned long long)matchLen);
+                                pos += (std::max)(1ULL, (unsigned long long)matchLen);
                             }
                         }
                     } else {
@@ -757,55 +772,23 @@ void PdfSearchEngine::SearchWorker(
                         while ((pos = hay.find(needle, pos)) != std::wstring::npos) {
                             if (m_cancelToken) break;
 
-                            // Group matching characters into line rectangles
                             std::vector<D2D1_RECT_F> lineRects;
-                            D2D1_RECT_F curLine = { 1e9f, 1e9f, -1e9f, -1e9f };
-                            float curLineTop = -9999.0f;
-                            float overallMinX = 1e9f, overallMinY = 1e9f, overallMaxX = -1e9f, overallMaxY = -1e9f;
-
-                            for (size_t c = pos; c < pos + needle.size() && c < pageText.chars.size(); ++c) {
-                                const auto& r = pageText.chars[c].rect;
-                                if (r.right <= r.left || r.bottom <= r.top) continue;
-
-                                overallMinX = std::min(overallMinX, r.left);
-                                overallMinY = std::min(overallMinY, r.top);
-                                overallMaxX = std::max(overallMaxX, r.right);
-                                overallMaxY = std::max(overallMaxY, r.bottom);
-
-                                if (curLineTop < -9000.0f) {
-                                    curLineTop = r.top;
-                                    curLine = r;
-                                } else if (std::abs(r.top - curLineTop) > 6.0f) {
-                                    // Different line
-                                    if (curLine.right > curLine.left && curLine.bottom > curLine.top) {
-                                        lineRects.push_back(D2D1::RectF(curLine.left - 1.0f, curLine.top - 0.5f, curLine.right + 1.0f, curLine.bottom + 0.5f));
-                                    }
-                                    curLineTop = r.top;
-                                    curLine = r;
-                                } else {
-                                    // Same line
-                                    curLine.left = std::min(curLine.left, r.left);
-                                    curLine.top = std::min(curLine.top, r.top);
-                                    curLine.right = std::max(curLine.right, r.right);
-                                    curLine.bottom = std::max(curLine.bottom, r.bottom);
-                                }
-                            }
-
-                            if (curLine.right > curLine.left && curLine.bottom > curLine.top) {
-                                lineRects.push_back(D2D1::RectF(curLine.left - 1.0f, curLine.top - 0.5f, curLine.right + 1.0f, curLine.bottom + 0.5f));
+                            D2D1_RECT_F overallBounds = {};
+                            if (!needle.empty()) {
+                                buildMatchLineRects(pos, pos + needle.size() - 1, lineRects, overallBounds);
                             }
 
                             if (!lineRects.empty()) {
                                 SearchMatch match;
                                 match.pageIndex = p;
-                                match.pageRect = D2D1::RectF(overallMinX - 1.0f, overallMinY - 0.5f, overallMaxX + 1.0f, overallMaxY + 0.5f);
+                                match.pageRect = overallBounds;
                                 match.rects = std::move(lineRects);
                                 match.matchedText = pageText.fullText.substr(pos, needle.size());
                                 match.coordRotationTurns = pageText.coordinateRotationTurns;
                                 pageMatches.push_back(std::move(match));
                             }
 
-                            pos += std::max(1ULL, (unsigned long long)needle.size());
+                            pos += (std::max)(1ULL, (unsigned long long)needle.size());
                         }
                     }
 

@@ -10,7 +10,7 @@ Briefly explain the goal of this pull request and the changes made.
 ## Verification & Testing Checklist
 Describe the tests you ran to verify your changes:
 - [ ] Rebuilt successfully with `.\build.ps1 -Rebuild` or `build.bat /rebuild` (0 compiler warnings under `/W4 /permissive-`)
-- [ ] Ran automated unified test suite via `.\tests\run_test.ps1` or `cmd.exe /c tests\run_tests.bat` (all 44 test cases / 1073 assertions passed)
+- [ ] Ran automated unified test suite via `.\tests\run_test.ps1` or `cmd.exe /c tests\run_tests.bat` (all 46 test cases / 1180 assertions passed)
 - [ ] Verified standalone binary size remains within budget (< 1.5 MB strict ceiling, < 1.2 MB preferred target)
 - [ ] Verified zero Doxygen warnings via `.\generate_docs.ps1`
 - [ ] Verified zero external runtime DLL dependencies (only native Windows APIs)
