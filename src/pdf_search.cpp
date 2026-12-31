@@ -511,6 +511,8 @@ void PopulatePageTextFromOcr(const OcrPageItem& ocrPage, PdfPageText& outPageTex
     outPageText.pageHeight = ocrPage.pageHeightDip;
     outPageText.coordinateRotationTurns = RotationUtils::NormalizeQuarterTurns(ocrPage.rotationTurns);
     outPageText.isFromOcr = true;
+    outPageText.ocrAttempted = true;
+    outPageText.ocrWords = ocrPage.words;
 
     for (const auto& wd : ocrPage.words) {
         if (wd.text.empty()) continue;
@@ -545,10 +547,10 @@ void PdfSearchEngine::SearchWorker(
 ) {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
 
-    // Initial check to verify parser or doc can open the file
-    {
+    // Initial check to verify parser can open the file when no WinRT document is already loaded
+    if (!doc) {
         PdfParser testParser;
-        if (!testParser.Load(filePath) && !doc) {
+        if (!testParser.Load(filePath)) {
             m_isSearching = false;
             PostMessageW(hwndNotify, WM_APP_SEARCH_UPDATE, 0, 0);
             return;
@@ -587,8 +589,8 @@ void PdfSearchEngine::SearchWorker(
             } catch (...) {}
 
             PdfParser parser;
-            bool parserLoaded = parser.Load(filePath);
-            if (!parserLoaded && !doc) return;
+            bool parserInitAttempted = false;
+            bool parserLoaded = false;
 
             // Reusable buffers to eliminate per-page heap allocations
             std::wstring workerUpperBuf;
@@ -596,9 +598,8 @@ void PdfSearchEngine::SearchWorker(
             std::vector<size_t> workerCharMap;
 
             BilingualOcrEngines ocrEngines;
-            if (ocrEnabled && doc) {
-                ocrEngines = CreateBilingualOcrEngines(ocrLang);
-            }
+            bool ocrInitAttempted = false;
+            const uint8_t reqLangByte = static_cast<uint8_t>(ocrLang);
 
             PdfPageText pageText;
             while (!m_cancelToken) {
@@ -615,22 +616,44 @@ void PdfSearchEngine::SearchWorker(
                     }
                 }
 
-                bool cacheValid = cachedPage && (!cachedPage->chars.empty() || !ocrEnabled || cachedPage->hasDigitalText);
-                if (cacheValid && cachedPage->isFromOcr && cachedPage->coordinateRotationTurns != pageRot) {
-                    if (cachedPage->chars.size() < 200) {
-                        cacheValid = false;
+                bool cacheValid = false;
+                if (cachedPage) {
+                    if (cachedPage->hasDigitalText && !cachedPage->isFromOcr) {
+                        cacheValid = true;
+                    } else if (!ocrEnabled) {
+                        cacheValid = true;
+                    } else if (cachedPage->ocrAttempted && cachedPage->ocrLangUsed == reqLangByte) {
+                        if (cachedPage->ocrRequestedRotationTurns == pageRot ||
+                            (cachedPage->isFromOcr && cachedPage->chars.size() >= 200)) {
+                            cacheValid = true;
+                        }
                     }
                 }
 
                 if (cacheValid) {
                     pageText = *cachedPage;
+                    if (pageText.NeedsOcrBaking()) {
+                        m_hasScannedPages = true;
+                    }
                 } else {
                     pageText.fullText.clear();
                     pageText.chars.clear();
                     pageText.links.clear();
+                    pageText.ocrWords.clear();
                     pageText.hasDigitalText = false;
                     pageText.coordinateRotationTurns = 0;
                     pageText.isFromOcr = false;
+                    pageText.ocrAttempted = false;
+                    pageText.ocrRequestedRotationTurns = 0;
+                    pageText.ocrLangUsed = 0xFF;
+
+                    if (!parserInitAttempted) {
+                        parserInitAttempted = true;
+                        parserLoaded = parser.Load(filePath);
+                    }
+                    if (!parserLoaded && !doc) {
+                        continue;
+                    }
                     if (parserLoaded) {
                         parser.ExtractPageText(p, pageText);
                     }
@@ -640,21 +663,34 @@ void PdfSearchEngine::SearchWorker(
                         m_hasScannedPages = true;
 
                         // Bilingual high-resolution OCR fallback if enabled by user
-                        if (ocrEnabled && doc && ocrEngines.IsValid()) {
-                            try {
-                                auto page = doc.GetPage(p);
-                                if (page) {
-                                    if (pageText.pageWidth <= 0.0f || pageText.pageHeight <= 0.0f) {
-                                        auto sz = page.Size();
-                                        pageText.pageWidth = sz.Width;
-                                        pageText.pageHeight = sz.Height;
+                        if (ocrEnabled && doc) {
+                            if (!ocrInitAttempted) {
+                                ocrInitAttempted = true;
+                                ocrEngines = CreateBilingualOcrEngines(ocrLang);
+                            }
+                            if (ocrEngines.IsValid()) {
+                                // Mark attempted for (pageRot, ocrLang) even if 0 words are recognized
+                                // so blank / image-only scanned pages never re-run OCR on future searches.
+                                pageText.ocrAttempted = true;
+                                pageText.ocrRequestedRotationTurns = pageRot;
+                                pageText.ocrLangUsed = reqLangByte;
+                                try {
+                                    auto page = doc.GetPage(p);
+                                    if (page) {
+                                        if (pageText.pageWidth <= 0.0f || pageText.pageHeight <= 0.0f) {
+                                            auto sz = page.Size();
+                                            pageText.pageWidth = sz.Width;
+                                            pageText.pageHeight = sz.Height;
+                                        }
+                                        OcrPageItem ocrPage;
+                                        if (ExtractBilingualPageOcr(page, p, pageText.pageWidth, pageText.pageHeight, ocrEngines.arEngine, ocrEngines.enEngine, ocrPage, 2.0f, pageRot)) {
+                                            PopulatePageTextFromOcr(ocrPage, pageText);
+                                            pageText.ocrRequestedRotationTurns = pageRot;
+                                            pageText.ocrLangUsed = reqLangByte;
+                                        }
                                     }
-                                    OcrPageItem ocrPage;
-                                    if (ExtractBilingualPageOcr(page, p, pageText.pageWidth, pageText.pageHeight, ocrEngines.arEngine, ocrEngines.enEngine, ocrPage, 2.0f, pageRot)) {
-                                        PopulatePageTextFromOcr(ocrPage, pageText);
-                                    }
-                                }
-                            } catch (...) {}
+                                } catch (...) {}
+                            }
                         }
                     }
 

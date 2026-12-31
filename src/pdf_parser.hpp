@@ -16,6 +16,7 @@
 #include <vector>
 #include <map>
 #include <cstdint>
+#include "pdf_searchable_writer.hpp"
 
 /// @brief Conversion ratio from standard PDF typographical points (72 DPI) to Direct2D DIPs (96 DPI).
 constexpr float PDF_POINT_TO_DIP = 96.0f / 72.0f;
@@ -57,9 +58,17 @@ struct PdfPageText {
     std::wstring fullText;              ///< Linear text string representation of the page
     std::vector<PdfTextChar> chars;     ///< Glyph-by-glyph character list with bounding boxes
     std::vector<PdfLink> links;         ///< Interactive links (/Annots + auto-detected URLs) in page DIPs
-    bool hasDigitalText = false;        ///< Flag indicating if extractable digital text was found
-    uint8_t coordinateRotationTurns = 0;///< Quarter-turn orientation in which chars/links are expressed
-    bool isFromOcr = false;             ///< True if populated via Windows OCR fallback
+    bool hasDigitalText = false;            ///< Flag indicating if extractable digital text was found
+    uint8_t coordinateRotationTurns = 0;    ///< Quarter-turn orientation in which chars/links are expressed
+    bool isFromOcr = false;                 ///< True if populated via Windows OCR fallback
+    bool ocrAttempted = false;              ///< True once Windows OCR has been attempted on this page
+    uint8_t ocrRequestedRotationTurns = 0;  ///< Viewer rotation turns requested when OCR was attempted
+    uint8_t ocrLangUsed = 0xFF;             ///< OcrLanguagePreference cast to uint8_t when OCR was attempted (0xFF = none)
+    std::vector<OcrWordItem> ocrWords;      ///< Cached OCR word boxes for instant Search-to-Bake reuse
+
+    /// @brief Returns true if this page lacks an on-disk digital text layer (even if OCR was cached in RAM).
+    /// @return true when the page has no digital text on disk or was only populated in memory via OCR.
+    bool NeedsOcrBaking() const { return !hasDigitalText || isFromOcr; }
 };
 
 /// @brief Font metrics and CMap unicode decoding table for PDF text interpretation.
@@ -373,6 +382,7 @@ private:
     std::string_view m_bufferView;
     std::string m_pdfVersion = "1.4";
     bool m_isEncrypted = false;
+    bool m_usesXRefStream = false;          ///< True if the loaded PDF uses a PDF 1.5+ cross-reference stream
     uint32_t m_rootObjNum = 0;
     uint32_t m_infoObjNum = 0;
     size_t m_startXrefOffset = 0;

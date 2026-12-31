@@ -1601,7 +1601,7 @@ TEST_CASE("UI: Context Menu State Assembly and Command Routing") {
     SUBCASE("TabController Batch Tab Operations") {
         std::wstring p1 = L"tests/PDF/123.pdf";
         std::wstring p2 = L"tests/PDF/1234.pdf";
-        std::wstring p3 = L"tests/PDF/1234_OCR.pdf";
+        std::wstring p3 = L"tests/fixtures/sample_1page.pdf";
 
         TabController tabs;
         std::wstring outPath;
@@ -3175,5 +3175,399 @@ TEST_CASE("Search & Selection: Arabic OCR RTL Char Order & Bidirectional Column-
         };
         CHECK(isAdj(pageText->chars[1].rect));       // adjacent RTL letter merges
         CHECK_FALSE(isAdj(pageText->chars[2].rect)); // far left column does NOT merge!
+    }
+}
+
+TEST_CASE("SearchablePDF Save: NeedsOcrBaking, Search OCR Cache Reuse, Structural Hardening & Staged Overwrite") {
+    std::wstring tempDir = std::filesystem::temp_directory_path().wstring();
+    if (!tempDir.empty() && tempDir.back() != L'\\' && tempDir.back() != L'/') tempDir.push_back(L'\\');
+
+    SUBCASE("NeedsOcrBaking distinguishes in-memory OCR from on-disk digital text and caches empty-result pages") {
+        OcrPageItem ocr;
+        ocr.pageIndex = 0;
+        ocr.pageWidthDip = 600.0f;
+        ocr.pageHeightDip = 800.0f;
+        ocr.rotationTurns = 1;
+        ocr.words.push_back({ L"SampleOCR", D2D1::RectF(100.0f, 100.0f, 220.0f, 120.0f) });
+
+        PdfPageText ocrPt;
+        PopulatePageTextFromOcr(ocr, ocrPt);
+        CHECK(ocrPt.isFromOcr);
+        CHECK(ocrPt.hasDigitalText);
+        CHECK(ocrPt.NeedsOcrBaking()); // In-memory OCR still needs baking to disk!
+        CHECK(ocrPt.ocrAttempted);
+        REQUIRE(ocrPt.ocrWords.size() == 1);
+        CHECK(ocrPt.ocrWords[0].text == L"SampleOCR");
+
+        PdfPageText digitalPt;
+        digitalPt.hasDigitalText = true;
+        digitalPt.isFromOcr = false;
+        CHECK_FALSE(digitalPt.NeedsOcrBaking());
+
+        PdfPageText emptyScanned;
+        emptyScanned.hasDigitalText = false;
+        emptyScanned.isFromOcr = false;
+        emptyScanned.ocrAttempted = true;
+        emptyScanned.ocrRequestedRotationTurns = 0;
+        emptyScanned.ocrLangUsed = static_cast<uint8_t>(OcrLanguagePreference::AutoBilingual);
+        CHECK(emptyScanned.NeedsOcrBaking());
+        // Cache reuse predicate matches same (lang, rot) and invalidates when lang differs
+        auto canReuse = [](const PdfPageText& pt, uint8_t reqLang, uint8_t pageRot) {
+            return pt.ocrAttempted && pt.ocrLangUsed == reqLang &&
+                   (pt.ocrRequestedRotationTurns == pageRot || (pt.isFromOcr && pt.chars.size() >= 200));
+        };
+        CHECK(canReuse(emptyScanned, static_cast<uint8_t>(OcrLanguagePreference::AutoBilingual), 0));
+        CHECK_FALSE(canReuse(emptyScanned, static_cast<uint8_t>(OcrLanguagePreference::EnglishOnly), 0));
+    }
+
+    SUBCASE("PdfSearchableWriter handles indirect /Font dictionary without touching /XObject") {
+        std::wstring rawPath = tempDir + L"lightpdf_indfont_raw.pdf";
+        std::wstring outPath = tempDir + L"lightpdf_indfont_out.pdf";
+        std::vector<std::string> objs = {
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources 4 0 R /Contents 5 0 R >>",
+            "<< /XObject << /Im0 6 0 R >> /Font 7 0 R >>",
+            "<< /Length 0 >>\nstream\n\nendstream",
+            "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray /Length 1 >>\nstream\n\xFF\nendstream",
+            "<< /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>"
+        };
+        REQUIRE(WriteSyntheticPdfWithOffsets(rawPath, objs, 1));
+
+        OcrPageItem pg;
+        pg.pageIndex = 0;
+        pg.pageWidthDip = 800.0f;
+        pg.pageHeightDip = 1066.67f;
+        pg.words.push_back({ L"IndirectFontOK", D2D1::RectF(100.0f, 100.0f, 260.0f, 120.0f) });
+        REQUIRE(PdfSearchableWriter::WriteSearchablePdf(rawPath, outPath, { pg }));
+
+        PdfParser p;
+        REQUIRE(p.Load(outPath));
+        PdfPageText pt;
+        REQUIRE(p.ExtractPageText(0, pt));
+        CHECK(pt.hasDigitalText);
+        CHECK_FALSE(pt.NeedsOcrBaking());
+        CHECK(pt.fullText.find(L"IndirectFontOK") != std::wstring::npos);
+
+        // Verify /F_OCR was placed into obj 7 (/Font dict), NOT into /XObject
+        std::string rawOut;
+        {
+            std::ifstream ifs(outPath, std::ios::binary);
+            rawOut.assign((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        }
+        size_t incPos = rawOut.find("7 0 obj", rawOut.find("%%EOF"));
+        REQUIRE(incPos != std::string::npos);
+        size_t endPos = rawOut.find("endobj", incPos);
+        REQUIRE(endPos != std::string::npos);
+        CHECK(rawOut.substr(incPos, endPos - incPos).find("/F_OCR") != std::string::npos);
+        CHECK(rawOut.find("/XObject << /F_OCR") == std::string::npos);
+
+        p.Close();
+        std::filesystem::remove(rawPath);
+        std::filesystem::remove(outPath);
+    }
+
+    SUBCASE("PdfSearchableWriter preserves inherited /Resources from /Parent") {
+        std::wstring rawPath = tempDir + L"lightpdf_inhres_raw.pdf";
+        std::wstring outPath = tempDir + L"lightpdf_inhres_out.pdf";
+        std::vector<std::string> objs = {
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] /Resources << /XObject << /Im0 5 0 R >> >> >>",
+            "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>",
+            "<< /Length 0 >>\nstream\n\nendstream",
+            "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray /Length 1 >>\nstream\n\xFF\nendstream"
+        };
+        REQUIRE(WriteSyntheticPdfWithOffsets(rawPath, objs, 1));
+
+        OcrPageItem pg;
+        pg.pageIndex = 0;
+        pg.pageWidthDip = 800.0f;
+        pg.pageHeightDip = 1066.67f;
+        pg.words.push_back({ L"InheritedResOK", D2D1::RectF(100.0f, 100.0f, 260.0f, 120.0f) });
+        REQUIRE(PdfSearchableWriter::WriteSearchablePdf(rawPath, outPath, { pg }));
+
+        std::string rawOut;
+        {
+            std::ifstream ifs(outPath, std::ios::binary);
+            rawOut.assign((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        }
+        size_t p3Pos = rawOut.rfind("3 0 obj");
+        REQUIRE(p3Pos != std::string::npos);
+        size_t p3End = rawOut.find("endobj", p3Pos);
+        std::string p3Body = rawOut.substr(p3Pos, p3End - p3Pos);
+        CHECK(p3Body.find("/Im0 5 0 R") != std::string::npos); // Inherited XObject preserved!
+        CHECK(p3Body.find("/F_OCR") != std::string::npos);
+
+        PdfParser p;
+        REQUIRE(p.Load(outPath));
+        PdfPageText pt;
+        REQUIRE(p.ExtractPageText(0, pt));
+        CHECK(pt.hasDigitalText);
+        CHECK(pt.fullText.find(L"InheritedResOK") != std::wstring::npos);
+
+        p.Close();
+        std::filesystem::remove(rawPath);
+        std::filesystem::remove(outPath);
+    }
+
+    SUBCASE("PdfSearchableWriter expands indirect /Contents array without nesting") {
+        std::wstring rawPath = tempDir + L"lightpdf_indcont_raw.pdf";
+        std::wstring outPath = tempDir + L"lightpdf_indcont_out.pdf";
+        std::vector<std::string> objs = {
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << >> /Contents 4 0 R >>",
+            "[ 5 0 R ]",
+            "<< /Length 0 >>\nstream\n\nendstream"
+        };
+        REQUIRE(WriteSyntheticPdfWithOffsets(rawPath, objs, 1));
+
+        OcrPageItem pg;
+        pg.pageIndex = 0;
+        pg.pageWidthDip = 800.0f;
+        pg.pageHeightDip = 1066.67f;
+        pg.words.push_back({ L"FlatContentsOK", D2D1::RectF(100.0f, 100.0f, 260.0f, 120.0f) });
+        REQUIRE(PdfSearchableWriter::WriteSearchablePdf(rawPath, outPath, { pg }));
+
+        std::string rawOut;
+        {
+            std::ifstream ifs(outPath, std::ios::binary);
+            rawOut.assign((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        }
+        size_t p3Pos = rawOut.rfind("3 0 obj");
+        REQUIRE(p3Pos != std::string::npos);
+        size_t p3End = rawOut.find("endobj", p3Pos);
+        std::string p3Body = rawOut.substr(p3Pos, p3End - p3Pos);
+        CHECK(p3Body.find("5 0 R") != std::string::npos);   // Inner stream preserved!
+        CHECK(p3Body.find("[ 4 0 R") == std::string::npos); // Not wrapped as illegal nested array!
+
+        PdfParser p;
+        REQUIRE(p.Load(outPath));
+        PdfPageText pt;
+        REQUIRE(p.ExtractPageText(0, pt));
+        CHECK(pt.hasDigitalText);
+        CHECK(pt.fullText.find(L"FlatContentsOK") != std::wstring::npos);
+
+        p.Close();
+        std::filesystem::remove(rawPath);
+        std::filesystem::remove(outPath);
+    }
+
+    SUBCASE("PdfSearchableWriter emits compliant /Type /XRef stream for 1234.pdf") {
+        std::wstring srcPath = L"tests\\PDF\\1234.pdf";
+        if (!std::filesystem::exists(srcPath)) srcPath = std::wstring(L"..\\") + srcPath;
+        REQUIRE(std::filesystem::exists(srcPath));
+
+        std::wstring outPath = tempDir + L"lightpdf_1234_xrefstm_baked.pdf";
+        OcrPageItem pg;
+        pg.pageIndex = 0;
+        pg.pageWidthDip = 816.0f;
+        pg.pageHeightDip = 1056.0f;
+        pg.words.push_back({ L"XRefStreamTest", D2D1::RectF(100.0f, 100.0f, 280.0f, 124.0f) });
+        REQUIRE(PdfSearchableWriter::WriteSearchablePdf(srcPath, outPath, { pg }));
+
+        std::string rawOut;
+        {
+            std::ifstream ifs(outPath, std::ios::binary);
+            rawOut.assign((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        }
+        REQUIRE(rawOut.size() > 1024);
+        std::string tail = rawOut.substr(rawOut.size() - 512);
+        CHECK(tail.find("/Type /XRef") != std::string::npos);
+        CHECK(tail.find("\nxref\n") == std::string::npos);
+
+        PdfParser p;
+        REQUIRE(p.Load(outPath));
+        PdfPageText pt;
+        REQUIRE(p.ExtractPageText(0, pt));
+        CHECK(pt.hasDigitalText);
+        CHECK_FALSE(pt.NeedsOcrBaking());
+        CHECK(pt.fullText.find(L"XRefStreamTest") != std::wstring::npos);
+        p.Close();
+
+        // Also verify Windows.Data.Pdf WinRT engine opens the XRef-stream output cleanly
+        PdfDocumentWrapper docWrap;
+        CHECK(docWrap.Open(outPath, nullptr));
+        CHECK(docWrap.GetPageCount() == 1);
+        docWrap.Close();
+
+        std::filesystem::remove(outPath);
+    }
+
+    SUBCASE("Two-phase staged in-place overwrite succeeds while document & parser are open") {
+        std::wstring srcPath = L"tests\\PDF\\123.pdf";
+        if (!std::filesystem::exists(srcPath)) srcPath = std::wstring(L"..\\") + srcPath;
+        REQUIRE(std::filesystem::exists(srcPath));
+
+        std::wstring targetPath = tempDir + L"lightpdf_inplace_test.pdf";
+        std::wstring stagingPath = targetPath + L".baketmp";
+        std::filesystem::copy_file(srcPath, targetPath, std::filesystem::copy_options::overwrite_existing);
+
+        PdfDocumentWrapper docWrap;
+        REQUIRE(docWrap.Open(targetPath, nullptr));
+        PdfParser viewerParser;
+        REQUIRE(viewerParser.Load(targetPath));
+
+        OcrPageItem pg;
+        pg.pageIndex = 0;
+        pg.pageWidthDip = 793.7f;
+        pg.pageHeightDip = 1122.5f;
+        pg.words.push_back({ L"StagedInPlaceOK", D2D1::RectF(100.0f, 100.0f, 300.0f, 124.0f) });
+        REQUIRE(PdfSearchableWriter::WriteSearchablePdf(targetPath, stagingPath, { pg }));
+
+        // Close viewer handles on UI thread, then atomically swap
+        docWrap.Close();
+        viewerParser.Close();
+        BOOL swapped = ReplaceFileW(targetPath.c_str(), stagingPath.c_str(), nullptr, REPLACEFILE_IGNORE_MERGE_ERRORS, nullptr, nullptr);
+        if (!swapped) {
+            swapped = MoveFileExW(stagingPath.c_str(), targetPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+        }
+        REQUIRE(swapped != FALSE);
+
+        PdfParser verifyParser;
+        REQUIRE(verifyParser.Load(targetPath));
+        PdfPageText pt;
+        REQUIRE(verifyParser.ExtractPageText(0, pt));
+        CHECK(pt.hasDigitalText);
+        CHECK_FALSE(pt.NeedsOcrBaking());
+        CHECK(pt.fullText.find(L"StagedInPlaceOK") != std::wstring::npos);
+        verifyParser.Close();
+
+        std::filesystem::remove(targetPath);
+        std::filesystem::remove(stagingPath);
+    }
+
+    SUBCASE("Baked OCR bounding boxes match original dipRects on leaked-CTM and rotated pages (0, 90, 180, 270)") {
+        auto unionWordRect = [](const PdfPageText& pt, const std::wstring& word, bool& outFound, size_t& outStart) -> D2D1_RECT_F {
+            outFound = false;
+            outStart = pt.fullText.find(word);
+            if (outStart == std::wstring::npos) return {};
+            float minX = 1e9f, minY = 1e9f, maxX = -1e9f, maxY = -1e9f;
+            for (size_t i = outStart; i < outStart + word.size() && i < pt.chars.size(); ++i) {
+                const auto& r = pt.chars[i].rect;
+                if (r.right > r.left && r.bottom > r.top) {
+                    minX = (std::min)(minX, r.left);
+                    minY = (std::min)(minY, r.top);
+                    maxX = (std::max)(maxX, r.right);
+                    maxY = (std::max)(maxY, r.bottom);
+                    outFound = true;
+                }
+            }
+            return D2D1::RectF(minX, minY, maxX, maxY);
+        };
+
+        auto checkBoxNear = [](const D2D1_RECT_F& actual, const D2D1_RECT_F& expected, float tol) {
+            CHECK(std::abs(actual.left - expected.left) < tol);
+            CHECK(std::abs(actual.top - expected.top) < tol);
+            CHECK(std::abs(actual.right - expected.right) < tol);
+            CHECK(std::abs(actual.bottom - expected.bottom) < tol);
+        };
+
+        // 1. Real PDF 1234.pdf (/Rotate 90 + leaked 0.75 0 0 -0.75 0 612 cm)
+        {
+            std::wstring srcPath = L"tests\\PDF\\1234.pdf";
+            if (!std::filesystem::exists(srcPath)) srcPath = std::wstring(L"..\\") + srcPath;
+            REQUIRE(std::filesystem::exists(srcPath));
+            std::wstring outPath = tempDir + L"lightpdf_align_1234.pdf";
+
+            D2D1_RECT_F enExpected = D2D1::RectF(120.0f, 180.0f, 240.0f, 204.0f);
+            D2D1_RECT_F arExpected = D2D1::RectF(500.0f, 320.0f, 620.0f, 344.0f);
+            OcrPageItem pg;
+            pg.pageIndex = 0;
+            pg.pageWidthDip = 816.0f;
+            pg.pageHeightDip = 1056.0f;
+            pg.words.push_back({ L"Hello", enExpected });
+            pg.words.push_back({ L"مرحبا", arExpected });
+            REQUIRE(PdfSearchableWriter::WriteSearchablePdf(srcPath, outPath, { pg }));
+
+            PdfParser p;
+            REQUIRE(p.Load(outPath));
+            PdfPageText pt;
+            REQUIRE(p.ExtractPageText(0, pt));
+            bool enFound = false, arFound = false;
+            size_t enStart = 0, arStart = 0;
+            D2D1_RECT_F enActual = unionWordRect(pt, L"Hello", enFound, enStart);
+            D2D1_RECT_F arActual = unionWordRect(pt, L"مرحبا", arFound, arStart);
+            REQUIRE(enFound);
+            REQUIRE(arFound);
+            checkBoxNear(enActual, enExpected, 2.0f);
+            checkBoxNear(arActual, arExpected, 2.0f);
+            CHECK(pt.chars[arStart].rect.left > pt.chars[arStart + 4].rect.left);
+            p.Close();
+            std::filesystem::remove(outPath);
+        }
+
+        // 2. Real PDF 123.pdf (/Rotate 0 + leaked 0.75 0 0 -0.75 0 841.89 cm)
+        {
+            std::wstring srcPath = L"tests\\PDF\\123.pdf";
+            if (!std::filesystem::exists(srcPath)) srcPath = std::wstring(L"..\\") + srcPath;
+            REQUIRE(std::filesystem::exists(srcPath));
+            std::wstring outPath = tempDir + L"lightpdf_align_123.pdf";
+
+            D2D1_RECT_F enExpected = D2D1::RectF(150.0f, 250.0f, 310.0f, 274.0f);
+            D2D1_RECT_F arExpected = D2D1::RectF(420.0f, 500.0f, 520.0f, 524.0f);
+            OcrPageItem pg;
+            pg.pageIndex = 0;
+            pg.pageWidthDip = 793.7f;
+            pg.pageHeightDip = 1122.5f;
+            pg.words.push_back({ L"TestZero", enExpected });
+            pg.words.push_back({ L"سلام", arExpected });
+            REQUIRE(PdfSearchableWriter::WriteSearchablePdf(srcPath, outPath, { pg }));
+
+            PdfParser p;
+            REQUIRE(p.Load(outPath));
+            PdfPageText pt;
+            REQUIRE(p.ExtractPageText(0, pt));
+            bool enFound = false, arFound = false;
+            size_t enStart = 0, arStart = 0;
+            D2D1_RECT_F enActual = unionWordRect(pt, L"TestZero", enFound, enStart);
+            D2D1_RECT_F arActual = unionWordRect(pt, L"سلام", arFound, arStart);
+            REQUIRE(enFound);
+            REQUIRE(arFound);
+            checkBoxNear(enActual, enExpected, 2.0f);
+            checkBoxNear(arActual, arExpected, 2.0f);
+            CHECK(pt.chars[arStart].rect.left > pt.chars[arStart + 3].rect.left);
+            p.Close();
+            std::filesystem::remove(outPath);
+        }
+
+        // 3. Synthetic /Rotate 180 and /Rotate 270 pages with leaked top-level CTM
+        for (int rot : { 180, 270 }) {
+            std::wstring rawPath = tempDir + L"lightpdf_align_rot" + std::to_wstring(rot) + L"_raw.pdf";
+            std::wstring outPath = tempDir + L"lightpdf_align_rot" + std::to_wstring(rot) + L"_out.pdf";
+            std::string leakedStream = "0.75 0 0 -0.75 0 800 cm\n";
+            std::vector<std::string> objs = {
+                "<< /Type /Catalog /Pages 2 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Rotate " + std::to_string(rot) + " /Resources << >> /Contents 4 0 R >>",
+                "<< /Length " + std::to_string(leakedStream.size()) + " >>\nstream\n" + leakedStream + "\nendstream"
+            };
+            REQUIRE(WriteSyntheticPdfWithOffsets(rawPath, objs, 1));
+
+            D2D1_RECT_F enExpected = D2D1::RectF(140.0f, 220.0f, 260.0f, 244.0f);
+            D2D1_RECT_F arExpected = D2D1::RectF(360.0f, 410.0f, 480.0f, 434.0f);
+            OcrPageItem pg;
+            pg.pageIndex = 0;
+            pg.words.push_back({ L"RotWord", enExpected });
+            pg.words.push_back({ L"مرحبا", arExpected });
+            REQUIRE(PdfSearchableWriter::WriteSearchablePdf(rawPath, outPath, { pg }));
+
+            PdfParser p;
+            REQUIRE(p.Load(outPath));
+            PdfPageText pt;
+            REQUIRE(p.ExtractPageText(0, pt));
+            bool enFound = false, arFound = false;
+            size_t enStart = 0, arStart = 0;
+            D2D1_RECT_F enActual = unionWordRect(pt, L"RotWord", enFound, enStart);
+            D2D1_RECT_F arActual = unionWordRect(pt, L"مرحبا", arFound, arStart);
+            REQUIRE(enFound);
+            REQUIRE(arFound);
+            checkBoxNear(enActual, enExpected, 2.0f);
+            checkBoxNear(arActual, arExpected, 2.0f);
+            CHECK(pt.chars[arStart].rect.left > pt.chars[arStart + 4].rect.left);
+            p.Close();
+            std::filesystem::remove(rawPath);
+            std::filesystem::remove(outPath);
+        }
     }
 }

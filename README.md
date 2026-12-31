@@ -4,18 +4,18 @@
 
 <p>
   <b>An ultra-fast, minimalist, hardware-accelerated PDF viewer for Windows.</b><br>
-  <sub>1,241 KB · 159 ms cold launch · 8.7 MB RAM · Zero runtime DLLs · C++20 · Direct2D/Direct3D 11</sub>
+  <sub>1,275 KB · 159 ms cold launch · 8.7 MB RAM · Zero runtime DLLs · C++20 · Direct2D/Direct3D 11</sub>
 </p>
 
 <p>
   <a href="https://isocpp.org/"><img src="https://img.shields.io/badge/C%2B%2B-20-blue.svg?style=flat-square" alt="C++20"></a>
   <a href="https://www.microsoft.com/windows"><img src="https://img.shields.io/badge/platform-Windows_10%2F11-0078D6?style=flat-square" alt="Windows"></a>
-  <a href="https://github.com/ashahin1/LightPDF/releases"><img src="https://img.shields.io/badge/release-v2.9.1-blue?style=flat-square" alt="Release"></a>
+  <a href="https://github.com/ashahin1/LightPDF/releases"><img src="https://img.shields.io/badge/release-v2.9.2-blue?style=flat-square" alt="Release"></a>
   <a href="https://github.com/ashahin1/LightPDF/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/ashahin1/LightPDF/build.yml?branch=main&label=CI&style=flat-square" alt="CI"></a>
-  <img src="https://img.shields.io/badge/binary-1241_KB-brightgreen?style=flat-square" alt="Size">
+  <img src="https://img.shields.io/badge/binary-1275_KB-brightgreen?style=flat-square" alt="Size">
   <img src="https://img.shields.io/badge/startup-159_ms-2196F3?style=flat-square" alt="Startup">
   <img src="https://img.shields.io/badge/RAM-8.7_MB-7B1FA2?style=flat-square" alt="RAM">
-  <img src="https://img.shields.io/badge/tests-46%20passed%20%7C%201180%20assertions-success?style=flat-square" alt="Tests">
+  <img src="https://img.shields.io/badge/tests-47%20passed%20%7C%201301%20assertions-success?style=flat-square" alt="Tests">
   <img src="https://img.shields.io/badge/DLLs-zero-4CAF50?style=flat-square" alt="Dependencies">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-9E9E9E?style=flat-square" alt="License"></a>
 </p>
@@ -122,7 +122,7 @@ Measured on Windows 11 x64 with cold execution and hardware performance counters
 
 | Metric | LightPDF | SumatraPDF | Adobe Acrobat | Microsoft Edge | Electron Viewers |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| **Binary Size** | **1,241 KB** | ~14 MB | ~250 MB | ~180 MB | ~120 MB |
+| **Binary Size** | **1,275 KB** | ~14 MB | ~250 MB | ~180 MB | ~120 MB |
 | **External DLLs** | **0** | 0 | 80+ | 50+ | 60+ |
 | **Cold Startup** | **159 ms** | ~180 ms | ~1,800 ms | ~950 ms | ~1,400 ms |
 | **Tab Forwarding** | **54 ms** | ~120 ms | ~1,200 ms | ~400 ms | ~850 ms |
@@ -136,7 +136,7 @@ Measured on Windows 11 x64 with cold execution and hardware performance counters
 
 ### ⚡ Ultra-Fast Hardware-Accelerated Engine
 - **Instant Launch**: Cold starts in **159 ms** &mdash; faster than any mainstream PDF reader.
-- **Compact Standalone Footprint**: Single **1,241 KB** standalone executable with zero external DLL dependencies and **8.7 MB** initial RAM (< 1.2 MB target / 1.5 MB ceiling).
+- **Compact Standalone Footprint**: Single **1,275 KB** standalone executable with zero external DLL dependencies and **8.7 MB** initial RAM (< 1.2 MB target / 1.5 MB ceiling).
 - **GPU Hardware Rendering**: Direct3D 11.1 + Direct2D 1.1 zero-copy pipeline via `IPdfRendererNative` + DXGI Flip Discard model.
 - **Chromeless Design**: No toolbars, ribbons, side panels, or telemetry &mdash; pure focus on your document.
 - **HiDPI Native**: Full PerMonitorV2 DPI awareness &mdash; razor-sharp on 4K, 8K, and mixed-scaling multi-monitor environments.
@@ -405,7 +405,7 @@ build.bat /clean     :: Clean build artifacts
 | **Single File Modified** | 106.75 s | **13.17 s** | **8× faster** |
 | **Full Clean Rebuild** | 106.75 s | **21.39 s** | **5× faster** |
 
-Output: `bin\LightPDF.exe` (**1,241.5 KB** unsigned, AVX2 build)
+Output: `bin\LightPDF.exe` (**1,275 KB** unsigned, AVX2 build)
 
 ### Compiler & Linker Flags
 
@@ -448,10 +448,10 @@ tests\run_tests.bat
 
 ```
 ===============================================================================
-[LightPDF Test Runner] Executing 46 test cases...
+[LightPDF Test Runner] Executing 47 test cases...
 ===============================================================================
-  Test Cases: 46 passed | 0 failed | 46 total
-  Assertions: 1180 passed | 0 failed | 1180 total
+  Test Cases: 47 passed | 0 failed | 47 total
+  Assertions: 1301 passed | 0 failed | 1301 total
   Elapsed:    ~9.0 s
 ===============================================================================
 >>> ALL TESTS PASSED SUCCESSFULLY! <<<
@@ -468,6 +468,7 @@ The test suite exercises all critical components:
 - **CMap & Font Metrics**: Composite Type 0 fonts, CIDFontType2, and Adobe UCS `/ToUnicode` mapping.
 - **Multilingual Search**: Arabic diacritic stripping, Alef/Taa Marbuta normalization, Eastern-to-Western Arabic numeral normalization, and bidirectional text matching.
 - **Text Extraction & Bilingual Selection Accuracy**: Multi-stream `/Contents` CTM persistence, `q`/`Q` text-state restoration (`Tc`/`Tw`/`Tz`/`TL`/`Ts`), zero-width glyph & `/Name` operator safety, visual-LTR Arabic multi-word phrase reordering (true bounding-box gap detection and trailing-space-safe reversal), Arabic OCR right-to-left glyph layout, and bidirectional column-safe search highlight & selection band merging.
+- **Searchable PDF Baking & OCR Cache Reuse**: `NeedsOcrBaking()` detection after in-memory Search OCR, empty-result OCR attempt caching per rotation & language, indirect `/Font` dictionary & inherited `/Resources` preservation, flat indirect `/Contents` array expansion, PDF 1.5+ `/Type /XRef` stream compliance (`1234.pdf`), leaked-CTM `q`/`Q` isolation, rotated `Tm` round-trip alignment (`0°`/`90°`/`180°`/`270°`), Type0 `/DW` width accuracy, and two-phase staged in-place atomic overwrite.
 - **Interactive Hyperlinks**: ISO 32000-1 `/Annots` parsing (`/URI`, `/GoTo`), plaintext URL regex extraction, single/continuous hit-testing, and navigation history stacks.
 - **Security & Password Protection**: Encrypted PDF status transitions, modal hit-testing, memory clearing, and lossless decryption export (sample_encrypted.pdf).
 - **Context Menus & Batch Tabs**: Context menu state assembly across all 4 domains, truncation logic, and TabController CloseOtherTabs / CloseTabsToTheRight batch operations.
@@ -530,7 +531,7 @@ Open `docs\html\index.html` in any web browser to view the interactive API refer
 ```
 LightPDF/
 ├── bin/
-│   ├── LightPDF.exe              # ~1,241 KB standalone binary (zero external DLLs, < 1.2 MB target / 1.5 MB ceiling)
+│   ├── LightPDF.exe              # ~1,275 KB standalone binary (zero external DLLs, < 1.2 MB target / 1.5 MB ceiling)
 │   ├── obj/                      # Intermediate build artifacts (ignored by git)
 │   └── dict/                     # Offline technical dictionary database
 │       └── en-ar.dat
@@ -571,7 +572,7 @@ LightPDF/
 │   │   ├── sample_2page.pdf
 │   │   └── sample_encrypted.pdf
 │   ├── doctest.h                 # Zero-overhead C++20 unit testing framework
-│   ├── unified_tests.cpp         # Complete test suite (46 test cases, 1180 assertions, ~8.7s runtime)
+│   ├── unified_tests.cpp         # Complete test suite (47 test cases, 1301 assertions, ~8.7s runtime)
 │   ├── run_test.ps1              # PowerShell incremental test runner (/W4 /permissive- /MP)
 │   ├── run_tests.bat             # CMD batch test compilation & execution script (/W4 /permissive-)
 │   ├── test_samples.ps1          # Automated multi-document benchmark test script

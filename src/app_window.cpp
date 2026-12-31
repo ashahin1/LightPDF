@@ -235,8 +235,8 @@ LRESULT AppWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             bakesToProcess.swap(m_pendingBakes);
         }
         for (const auto& req : bakesToProcess) {
-            if (!req.targetPath.empty()) {
-                StartBakingSearchablePdf(req.targetPath, req.overwriteOriginal);
+            if (!req.targetPath.empty() && !req.srcPath.empty()) {
+                StartBakingSearchablePdf(req.srcPath, req.targetPath, req.overwriteOriginal);
             }
         }
         return 0;
@@ -246,44 +246,108 @@ LRESULT AppWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         uint32_t cur = (uint32_t)wParam;
         uint32_t tot = (uint32_t)lParam;
         if (cur == 0) {
-            ShowToast(L"Writing searchable PDF to disk...");
+            ShowToast(L"Writing searchable PDF to disk...", 4000);
         } else {
             wchar_t progText[128];
             swprintf_s(progText, L"Baking Searchable PDF... Page %u of %u (Esc to cancel)", cur, tot);
-            ShowToast(progText);
+            ShowToast(progText, 4000);
         }
         Render();
         return 0;
     }
 
     case WM_APP_BAKE_PDF_DONE: {
+        BakeCompletionResult comp;
+        {
+            std::lock_guard<std::mutex> lock(m_bakeCompletionMutex);
+            comp = std::move(m_bakeCompletion);
+            m_bakeCompletion = {};
+        }
         m_isBakingPdf = false;
-        int status = (int)wParam; // 1 = success, 0 = error, 2 = cancelled, 3 = already digital
-        bool wasOverwrite = (lParam != 0);
-        std::wstring targetPath = m_activeBakeTargetPath;
-        if (status == 1) {
-            if (!targetPath.empty() && ReloadOrSwitchActiveTabToFile(targetPath)) {
-                if (wasOverwrite) {
-                    ShowToast(L"Searchable PDF saved! (Original file updated)");
+
+        if (comp.status == 1) {
+            int srcTabIdx = FindTabIndexByPath(comp.srcPath);
+            int dstTabIdx = FindTabIndexByPath(comp.targetPath);
+
+            if (!comp.stagingPath.empty()) {
+                // Cancel any active search worker so it releases its mapped parser/WinRT handles
+                m_searchController.CancelSearch();
+
+                // Close every open tab referencing the destination path before atomic replacement
+                std::vector<size_t> tabsToReopen;
+                for (size_t t = 0; t < m_tabController.GetTabCount(); ++t) {
+                    auto* tab = m_tabController.GetTab(t);
+                    if (tab && tab->document.IsLoaded()) {
+                        std::wstring tabNorm = PathUtils::NormalizePath(tab->document.GetFilePath());
+                        std::wstring dstNorm = PathUtils::NormalizePath(comp.targetPath);
+                        if (_wcsicmp(tabNorm.c_str(), dstNorm.c_str()) == 0) {
+                            tab->document.Close();
+                            if (tab->parser) tab->parser->Close();
+                            tab->selection.Clear();
+                            tabsToReopen.push_back(t);
+                        }
+                    }
+                }
+
+                bool swapped = ReplaceFileW(comp.targetPath.c_str(), comp.stagingPath.c_str(), nullptr, REPLACEFILE_IGNORE_MERGE_ERRORS, nullptr, nullptr) != 0;
+                if (!swapped) {
+                    swapped = MoveFileExW(comp.stagingPath.c_str(), comp.targetPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+                }
+
+                if (!swapped) {
+                    DWORD winErr = GetLastError();
+                    DeleteFileW(comp.stagingPath.c_str());
+                    for (size_t idx : tabsToReopen) {
+                        ReloadTabToFile(idx, comp.targetPath);
+                    }
+                    ShowToast(L"Failed to overwrite file (locked by another app?)", 4500);
+                    wchar_t errMsg[512];
+                    swprintf_s(errMsg,
+                        L"Could not replace the target PDF file (Windows error %lu).\n\n"
+                        L"The file may be locked by another application or you may not have write permission.\n"
+                        L"Try choosing \"Save Searchable PDF As...\" to save to a new file.",
+                        winErr);
+                    MessageBoxW(m_hwnd, errMsg, L"Save Searchable PDF", MB_OK | MB_ICONERROR);
                 } else {
-                    ShowToast(L"Searchable PDF saved and opened!");
+                    if (!tabsToReopen.empty()) {
+                        for (size_t idx : tabsToReopen) {
+                            ReloadTabToFile(idx, comp.targetPath);
+                        }
+                    } else if (srcTabIdx >= 0) {
+                        ReloadTabToFile((size_t)srcTabIdx, comp.targetPath);
+                    }
+                    if (comp.overwriteOriginal) {
+                        ShowToast(L"Searchable PDF saved! (Original file updated)", 3500);
+                    } else {
+                        ShowToast(L"Searchable PDF saved and opened!", 3500);
+                    }
                 }
             } else {
-                ShowToast(L"Searchable PDF saved successfully!");
+                int targetTab = (dstTabIdx >= 0) ? dstTabIdx : srcTabIdx;
+                if (targetTab >= 0 && ReloadTabToFile((size_t)targetTab, comp.targetPath)) {
+                    ShowToast(L"Searchable PDF saved and opened!", 3500);
+                } else {
+                    ShowToast(L"Searchable PDF saved successfully!", 3500);
+                }
             }
-        } else if (status == 2) {
-            ShowToast(L"Searchable PDF generation cancelled.");
-        } else if (status == 3) {
-            if (wasOverwrite) {
-                ShowToast(L"Document already contains digital text on all pages.");
+        } else if (comp.status == 2) {
+            ShowToast(L"Searchable PDF generation cancelled.", 3000);
+        } else if (comp.status == 3) {
+            if (comp.overwriteOriginal) {
+                ShowToast(L"Document already contains digital text on all pages.", 3500);
             } else {
-                if (!targetPath.empty()) {
-                    ReloadOrSwitchActiveTabToFile(targetPath);
+                int srcTabIdx = FindTabIndexByPath(comp.srcPath);
+                if (!comp.targetPath.empty() && srcTabIdx >= 0) {
+                    ReloadTabToFile((size_t)srcTabIdx, comp.targetPath);
                 }
-                ShowToast(L"PDF saved successfully! (Document is already digital)");
+                ShowToast(L"PDF saved successfully! (Document is already digital)", 3500);
             }
         } else {
-            ShowToast(L"Failed to save searchable PDF.");
+            std::wstring errText = comp.errorDetail.empty() ? L"Failed to save searchable PDF." : comp.errorDetail;
+            ShowToast(errText, 4500);
+            if (!comp.errorDetail.empty()) {
+                MessageBoxW(m_hwnd, comp.errorDetail.c_str(), L"Save Searchable PDF", MB_OK | MB_ICONERROR);
+            }
         }
         Render();
         return 0;
@@ -296,11 +360,65 @@ LRESULT AppWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             completions.swap(m_pendingSaveCompletions);
         }
         for (const auto& comp : completions) {
-            if (comp.success && !comp.targetPath.empty()) {
-                ReloadOrSwitchActiveTabToFile(comp.targetPath, comp.password);
-            }
-            if (!comp.toastMessage.empty()) {
-                ShowToast(comp.toastMessage);
+            if (comp.success && !comp.stagingPath.empty()) {
+                // Two-phase atomic overwrite for open encrypted PDFs
+                m_searchController.CancelSearch();
+                std::vector<size_t> tabsToReopen;
+                std::wstring dstNorm = PathUtils::NormalizePath(comp.targetPath);
+                for (size_t t = 0; t < m_tabController.GetTabCount(); ++t) {
+                    auto* tab = m_tabController.GetTab(t);
+                    if (tab && tab->document.IsLoaded()) {
+                        std::wstring tabNorm = PathUtils::NormalizePath(tab->document.GetFilePath());
+                        if (_wcsicmp(tabNorm.c_str(), dstNorm.c_str()) == 0) {
+                            tab->document.Close();
+                            if (tab->parser) tab->parser->Close();
+                            tab->selection.Clear();
+                            tabsToReopen.push_back(t);
+                        }
+                    }
+                }
+
+                bool swapped = ReplaceFileW(comp.targetPath.c_str(), comp.stagingPath.c_str(), nullptr, REPLACEFILE_IGNORE_MERGE_ERRORS, nullptr, nullptr) != 0;
+                if (!swapped) {
+                    swapped = MoveFileExW(comp.stagingPath.c_str(), comp.targetPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+                }
+
+                if (!swapped) {
+                    DWORD winErr = GetLastError();
+                    DeleteFileW(comp.stagingPath.c_str());
+                    for (size_t idx : tabsToReopen) {
+                        ReloadTabToFile(idx, comp.targetPath, comp.origPassword);
+                    }
+                    ShowToast(L"Failed to overwrite file (locked by another app?)", 4500);
+                    wchar_t errMsg[512];
+                    swprintf_s(errMsg,
+                        L"Could not replace the target PDF file (Windows error %lu).\n\n"
+                        L"The file may be locked by another application or you may not have write permission.\n"
+                        L"Try choosing \"Save Decrypted Copy As...\" to save to a new file.",
+                        winErr);
+                    MessageBoxW(m_hwnd, errMsg, L"Save Password-Protected PDF", MB_OK | MB_ICONERROR);
+                } else {
+                    if (!tabsToReopen.empty()) {
+                        for (size_t idx : tabsToReopen) {
+                            ReloadTabToFile(idx, comp.targetPath, comp.password);
+                        }
+                    } else {
+                        int srcTabIdx = FindTabIndexByPath(comp.srcPath);
+                        if (srcTabIdx >= 0) {
+                            ReloadTabToFile((size_t)srcTabIdx, comp.targetPath, comp.password);
+                        }
+                    }
+                    if (!comp.toastMessage.empty()) {
+                        ShowToast(comp.toastMessage, 3500);
+                    }
+                }
+            } else {
+                if (comp.success && !comp.targetPath.empty()) {
+                    ReloadOrSwitchActiveTabToFile(comp.targetPath, comp.password);
+                }
+                if (!comp.toastMessage.empty()) {
+                    ShowToast(comp.toastMessage, comp.success ? 3000 : 4500);
+                }
             }
         }
         Render();
@@ -365,6 +483,8 @@ LRESULT AppWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                                 OcrPageItem ocrItem;
                                 if (ExtractBilingualPageOcr(page, nextPage, pSize.width, pSize.height, engines.arEngine, engines.enEngine, ocrItem, 2.0f, pTab->GetPageRotation(nextPage))) {
                                     PopulatePageTextFromOcr(ocrItem, *pageText);
+                                    pageText->ocrRequestedRotationTurns = pTab->GetPageRotation(nextPage);
+                                    pageText->ocrLangUsed = static_cast<uint8_t>(m_settingsController.Get().ocrLanguage);
                                 }
                             }
                         }
@@ -2517,21 +2637,30 @@ void AppWindow::EnqueueOpenFile(const std::wstring& path) {
     }
 }
 
-void AppWindow::EnqueueBakePdf(const std::wstring& targetPath, bool overwriteOriginal) {
-    if (targetPath.empty()) return;
+void AppWindow::EnqueueBakePdf(const std::wstring& srcPath, const std::wstring& targetPath, bool overwriteOriginal) {
+    if (srcPath.empty() || targetPath.empty()) return;
     {
         std::lock_guard<std::mutex> lock(m_pendingBakeMutex);
-        m_pendingBakes.push_back({ targetPath, overwriteOriginal });
+        m_pendingBakes.push_back({ srcPath, targetPath, overwriteOriginal });
     }
     if (m_hwnd && IsWindow(m_hwnd)) {
         PostMessageW(m_hwnd, WM_APP_BAKE_PDF_START, 0, 0);
     }
 }
 
-void AppWindow::EnqueueSaveDone(bool success, const std::wstring& targetPath, const std::wstring& password, const std::wstring& toastMessage) {
+void AppWindow::EnqueueSaveDone(
+    bool success,
+    const std::wstring& targetPath,
+    const std::wstring& password,
+    const std::wstring& toastMessage,
+    bool overwriteOriginal,
+    const std::wstring& srcPath,
+    const std::wstring& stagingPath,
+    const std::wstring& origPassword
+) {
     {
         std::lock_guard<std::mutex> lock(m_pendingSaveDoneMutex);
-        m_pendingSaveCompletions.push_back({ success, targetPath, password, toastMessage });
+        m_pendingSaveCompletions.push_back({ success, targetPath, password, toastMessage, overwriteOriginal, srcPath, stagingPath, origPassword });
     }
     if (m_hwnd && IsWindow(m_hwnd)) {
         PostMessageW(m_hwnd, WM_APP_SAVE_PDF_DONE, 0, 0);
@@ -4033,27 +4162,53 @@ bool AppWindow::DoesDocumentNeedOcr(DocumentTab* pTab) {
         return false;
     }
 
+    // Check any already-cached pages first (catches in-memory OCR from Search even after OCR finishes)
+    if (pTab->textCache) {
+        std::lock_guard<std::mutex> lock(pTab->textCache->mutex);
+        for (const auto& entry : pTab->textCache->pages) {
+            if (entry && entry->NeedsOcrBaking()) {
+                return true;
+            }
+        }
+    }
+
     auto curPageText = GetOrExtractPageText(pTab, pTab->currentPage);
-    if (!curPageText || !curPageText->hasDigitalText) {
+    if (!curPageText || curPageText->NeedsOcrBaking()) {
         return true;
     }
 
     uint32_t totalPages = pTab->document.GetPageCount();
-    uint32_t checkLimit = std::min(totalPages, 25u);
+    uint32_t checkLimit = (std::min)(totalPages, 25u);
     for (uint32_t p = 0; p < checkLimit; ++p) {
         if (p == pTab->currentPage) continue;
         auto pt = GetOrExtractPageText(pTab, p);
-        if (!pt || !pt->hasDigitalText) {
+        if (!pt || pt->NeedsOcrBaking()) {
             return true;
         }
     }
     return false;
 }
 
-bool AppWindow::ReloadOrSwitchActiveTabToFile(const std::wstring& targetPath, const std::wstring& password) {
-    auto* pTab = GetActiveTab();
+int AppWindow::FindTabIndexByPath(const std::wstring& path) const {
+    if (path.empty()) return -1;
+    std::wstring targetNorm = PathUtils::NormalizePath(path);
+    for (size_t i = 0; i < m_tabController.GetTabCount(); ++i) {
+        const auto* tab = m_tabController.GetTab(i);
+        if (tab && tab->document.IsLoaded()) {
+            std::wstring tabNorm = PathUtils::NormalizePath(tab->document.GetFilePath());
+            if (_wcsicmp(tabNorm.c_str(), targetNorm.c_str()) == 0) {
+                return static_cast<int>(i);
+            }
+        }
+    }
+    return -1;
+}
+
+bool AppWindow::ReloadTabToFile(size_t tabIndex, const std::wstring& targetPath, const std::wstring& password) {
+    auto* pTab = m_tabController.GetTab(tabIndex);
     if (!pTab || targetPath.empty()) return false;
-    if (m_printPreviewController.IsOpen()) ClosePrintPreview();
+    bool isActive = (tabIndex == m_tabController.GetActiveIndex());
+    if (isActive && m_printPreviewController.IsOpen()) ClosePrintPreview();
 
     uint32_t curPage = pTab->currentPage;
     float curZoom = pTab->zoom;
@@ -4066,14 +4221,6 @@ bool AppWindow::ReloadOrSwitchActiveTabToFile(const std::wstring& targetPath, co
     pTab->document.Close();
     if (pTab->parser) pTab->parser->Close();
     pTab->selection.Clear();
-
-    // Complete any pending atomic .tmp swap now that viewer handles are closed
-    std::wstring tmpPath = targetPath + L".tmp";
-    if (GetFileAttributesW(tmpPath.c_str()) != INVALID_FILE_ATTRIBUTES) {
-        if (!ReplaceFileW(targetPath.c_str(), tmpPath.c_str(), nullptr, REPLACEFILE_IGNORE_MERGE_ERRORS, nullptr, nullptr)) {
-            MoveFileExW(tmpPath.c_str(), targetPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
-        }
-    }
 
     if (pTab->document.OpenWithPassword(targetPath, m_hwnd, password) != PdfLoadStatus::Success) {
         return false;
@@ -4091,7 +4238,7 @@ bool AppWindow::ReloadOrSwitchActiveTabToFile(const std::wstring& targetPath, co
     uint32_t totalPages = pTab->document.GetPageCount();
     pTab->textCache->pages.resize(totalPages);
 
-    pTab->currentPage = (totalPages > 0) ? std::min(curPage, totalPages - 1) : 0;
+    pTab->currentPage = (totalPages > 0) ? (std::min)(curPage, totalPages - 1) : 0;
     pTab->zoom = curZoom;
     pTab->zoomMode = curZoomMode;
     pTab->continuousScroll = curContinuous;
@@ -4102,11 +4249,17 @@ bool AppWindow::ReloadOrSwitchActiveTabToFile(const std::wstring& targetPath, co
     m_tabController.InvalidateContinuousLayout(pTab);
 
     m_recentController.AddRecentFile(targetPath, totalPages, pTab->currentPage);
-    m_renderer.InvalidatePageCache();
-    SyncBookmarksForActiveTab();
-    RecalculateLayout();
-    UpdateTitle();
+    if (isActive) {
+        m_renderer.InvalidatePageCache();
+        SyncBookmarksForActiveTab();
+        RecalculateLayout();
+        UpdateTitle();
+    }
     return true;
+}
+
+bool AppWindow::ReloadOrSwitchActiveTabToFile(const std::wstring& targetPath, const std::wstring& password) {
+    return ReloadTabToFile(m_tabController.GetActiveIndex(), targetPath, password);
 }
 
 void AppWindow::RunDialogThread(std::function<void()> task) {
@@ -4257,13 +4410,13 @@ void AppWindow::PromptSaveSearchablePdf(bool forceSaveAs) {
         std::wstring initialDir = PathUtils::GetDirectory(origPath);
 
         if (action == 102) {
-            EnqueueBakePdf(origPath, true);
+            EnqueueBakePdf(origPath, origPath, true);
         } else if (action == 101) {
             std::wstring defaultName = AppendFilenameSuffix(origName, L"_searchable");
             std::wstring targetPath = ShowNativeSavePdfDialog(hwnd, L"Save Searchable PDF As", initialDir, defaultName);
             if (!targetPath.empty()) {
                 bool isSame = (_wcsicmp(targetPath.c_str(), origPath.c_str()) == 0);
-                EnqueueBakePdf(targetPath, isSame);
+                EnqueueBakePdf(origPath, targetPath, isSame);
             }
         } else if (action == 103) {
             std::wstring targetPath = ShowNativeSavePdfDialog(hwnd, L"Save PDF Copy As", initialDir, origName);
@@ -4325,14 +4478,27 @@ void AppWindow::PromptSaveDecryptedPdf() {
 
         if (!targetPath.empty()) {
             bool isOverwrite = (_wcsicmp(targetPath.c_str(), origPath.c_str()) == 0);
-            auto res = PdfDecryptor::DecryptAndSave(origPath, targetPath, password, nullptr);
+            std::wstring writeTarget = isOverwrite
+                ? (targetPath + L"." + std::to_wstring(GetCurrentProcessId()) + L"_" + std::to_wstring(GetTickCount64()) + L".dectmp")
+                : targetPath;
+            auto res = PdfDecryptor::DecryptAndSave(origPath, writeTarget, password, nullptr);
             if (res.success) {
                 std::wstring savedName = PathUtils::GetFileName(targetPath);
                 std::wstring msg = isOverwrite
                     ? (L"Password removed from \"" + savedName + L"\"!")
                     : (L"Saved unencrypted copy to \"" + savedName + L"\"");
-                EnqueueSaveDone(true, targetPath, L"", msg);
+                EnqueueSaveDone(
+                    true,
+                    targetPath,
+                    L"",
+                    msg,
+                    isOverwrite,
+                    origPath,
+                    isOverwrite ? writeTarget : L"",
+                    isOverwrite ? password : L""
+                );
             } else {
+                if (isOverwrite) DeleteFileW(writeTarget.c_str());
                 std::wstring msg = res.errorMessage.empty() ? L"Decryption failed" : res.errorMessage;
                 EnqueueSaveDone(false, L"", L"", L"Error: " + msg);
             }
@@ -4340,7 +4506,7 @@ void AppWindow::PromptSaveDecryptedPdf() {
     });
 }
 
-void AppWindow::StartBakingSearchablePdf(const std::wstring& targetPath, bool overwriteOriginal) {
+void AppWindow::StartBakingSearchablePdf(const std::wstring& srcPath, const std::wstring& targetPath, bool overwriteOriginal) {
     if (m_isBakingPdf.exchange(true)) return;
     m_cancelBakingPdf = false;
 
@@ -4348,35 +4514,50 @@ void AppWindow::StartBakingSearchablePdf(const std::wstring& targetPath, bool ov
         m_bakePdfThread.join();
     }
 
-    auto* pTab = GetActiveTab();
+    int srcTabIdx = FindTabIndexByPath(srcPath);
+    DocumentTab* pTab = (srcTabIdx >= 0) ? m_tabController.GetTab((size_t)srcTabIdx) : GetActiveTab();
     if (!pTab || !pTab->document.IsLoaded()) {
         m_isBakingPdf = false;
         return;
     }
 
-    if (overwriteOriginal && pTab->parser) {
-        pTab->parser->Close();
-    }
+    // Do NOT close pTab->parser or pTab->document here!
+    // When overwriting an open file, write to a unique staging temp file and let WM_APP_BAKE_PDF_DONE
+    // close handles and perform the atomic swap safely on the UI thread.
+    bool needsUiSwap = overwriteOriginal || (FindTabIndexByPath(targetPath) >= 0);
 
-    m_activeBakeTargetPath = targetPath;
-    std::wstring srcPath = pTab->document.GetFilePath();
+    std::shared_ptr<PageTextCache> textCache = pTab->textCache;
     uint32_t totalPages = pTab->document.GetPageCount();
     std::vector<uint8_t> pageRotations = pTab->pageRotations;
     OcrLanguagePreference ocrLang = m_settingsController.Get().ocrLanguage;
     HWND hwnd = m_hwnd;
 
-    ShowToast(L"Processing searchable PDF...");
+    ShowToast(L"Processing searchable PDF...", 4000);
+    Render();
 
-    m_bakePdfThread = std::thread([this, hwnd, srcPath, targetPath, overwriteOriginal, totalPages, pageRotations, ocrLang]() {
+    m_bakePdfThread = std::thread([this, hwnd, srcPath, targetPath, overwriteOriginal, needsUiSwap, textCache, totalPages, pageRotations, ocrLang]() {
         try {
             winrt::init_apartment(winrt::apartment_type::multi_threaded);
         } catch (const winrt::hresult_error& ex) {
             OutputDebugStringW((L"[LightPDF] Baking thread apartment init note: " + std::wstring(ex.message()) + L"\n").c_str());
         } catch (...) {}
 
+        auto finishBake = [&](int status, const std::wstring& stagingPath, const std::wstring& errorDetail) {
+            {
+                std::lock_guard<std::mutex> lock(m_bakeCompletionMutex);
+                m_bakeCompletion.status = status;
+                m_bakeCompletion.overwriteOriginal = overwriteOriginal;
+                m_bakeCompletion.srcPath = srcPath;
+                m_bakeCompletion.targetPath = targetPath;
+                m_bakeCompletion.stagingPath = stagingPath;
+                m_bakeCompletion.errorDetail = errorDetail;
+            }
+            PostMessageW(hwnd, WM_APP_BAKE_PDF_DONE, status, overwriteOriginal ? 1 : 0);
+        };
+
         PdfParser parser;
         if (!parser.Load(srcPath)) {
-            PostMessageW(hwnd, WM_APP_BAKE_PDF_DONE, 0, 0);
+            finishBake(0, L"", L"Could not read source PDF file.");
             return;
         }
 
@@ -4384,10 +4565,13 @@ void AppWindow::StartBakingSearchablePdf(const std::wstring& targetPath, bool ov
         winrt::Windows::Data::Pdf::PdfDocument doc{ nullptr };
         BilingualOcrEngines ocrEngines;
         bool ocrInitAttempted = false;
+        const uint8_t reqLangByte = static_cast<uint8_t>(ocrLang);
 
         for (uint32_t p = 0; p < totalPages; ++p) {
             if (m_cancelBakingPdf) {
-                PostMessageW(hwnd, WM_APP_BAKE_PDF_DONE, 2, 0);
+                doc = nullptr;
+                parser.Close();
+                finishBake(2, L"", L"");
                 return;
             }
 
@@ -4395,66 +4579,153 @@ void AppWindow::StartBakingSearchablePdf(const std::wstring& targetPath, bool ov
             parser.ExtractPageText(p, pageText);
 
             if (!pageText.hasDigitalText) {
-                if (!ocrInitAttempted) {
-                    ocrInitAttempted = true;
-                    try {
-                        auto storageFile = winrt::Windows::Storage::StorageFile::GetFileFromPathAsync(srcPath).get();
-                        if (storageFile) {
-                            doc = winrt::Windows::Data::Pdf::PdfDocument::LoadFromFileAsync(storageFile).get();
+                uint8_t rotTurns = (p < pageRotations.size()) ? RotationUtils::NormalizeQuarterTurns(pageRotations[p]) : 0u;
+
+                // Reuse already-computed Search/Read-Aloud OCR results when language & rotation match
+                bool reusedCache = false;
+                if (textCache) {
+                    std::shared_ptr<PdfPageText> cached;
+                    {
+                        std::lock_guard<std::mutex> lock(textCache->mutex);
+                        if (p < textCache->pages.size() && textCache->pages[p]) {
+                            cached = textCache->pages[p];
                         }
-                    } catch (const winrt::hresult_error& ex) {
-                        OutputDebugStringW((L"[LightPDF] OCR document load failed: " + std::wstring(ex.message()) + L"\n").c_str());
-                        doc = nullptr;
-                    } catch (...) {
-                        doc = nullptr;
                     }
-
-                    ocrEngines = CreateBilingualOcrEngines(ocrLang);
-                }
-
-                if (!ocrEngines.IsValid() || !doc) {
-                    PostMessageW(hwnd, WM_APP_BAKE_PDF_DONE, 0, 0);
-                    return;
-                }
-
-                try {
-                    auto page = doc.GetPage(p);
-                    if (page) {
-                        uint8_t rotTurns = (p < pageRotations.size()) ? (pageRotations[p] & 3u) : 0u;
-                        OcrPageItem pageItem;
-                        if (ExtractBilingualPageOcr(page, p, pageText.pageWidth, pageText.pageHeight, ocrEngines.arEngine, ocrEngines.enEngine, pageItem, 2.0f, rotTurns)) {
+                    if (cached && cached->ocrAttempted && cached->ocrLangUsed == reqLangByte &&
+                        (cached->ocrRequestedRotationTurns == rotTurns || (cached->isFromOcr && cached->chars.size() >= 200))) {
+                        reusedCache = true;
+                        if (cached->isFromOcr && !cached->ocrWords.empty()) {
+                            OcrPageItem pageItem;
+                            pageItem.pageIndex = p;
+                            pageItem.pageWidthDip = cached->pageWidth;
+                            pageItem.pageHeightDip = cached->pageHeight;
+                            pageItem.rotationTurns = cached->coordinateRotationTurns;
+                            pageItem.words = cached->ocrWords;
                             ocrPages.push_back(std::move(pageItem));
                         }
                     }
-                } catch (const winrt::hresult_error& ex) {
-                    OutputDebugStringW((L"[LightPDF] OCR recognition failed: " + std::wstring(ex.message()) + L"\n").c_str());
-                } catch (const std::exception& ex) {
-                    OutputDebugStringA(("[LightPDF] OCR recognition std::exception: " + std::string(ex.what()) + "\n").c_str());
-                } catch (...) {}
+                }
+
+                if (!reusedCache) {
+                    if (!ocrInitAttempted) {
+                        ocrInitAttempted = true;
+                        ocrEngines = CreateBilingualOcrEngines(ocrLang);
+
+                        // Primary: Win32 stream loader (works under elevation, UNC, and 8.3 paths)
+                        try {
+                            winrt::Windows::Storage::Streams::IRandomAccessStream stream{ nullptr };
+                            HRESULT hrStream = CreateRandomAccessStreamOnFile(
+                                srcPath.c_str(),
+                                static_cast<DWORD>(winrt::Windows::Storage::FileAccessMode::Read),
+                                winrt::guid_of<winrt::Windows::Storage::Streams::IRandomAccessStream>(),
+                                winrt::put_abi(stream)
+                            );
+                            if (SUCCEEDED(hrStream) && stream) {
+                                doc = winrt::Windows::Data::Pdf::PdfDocument::LoadFromStreamAsync(stream).get();
+                            }
+                        } catch (const winrt::hresult_error& ex) {
+                            OutputDebugStringW((L"[LightPDF] Baking stream load failed: " + std::wstring(ex.message()) + L"\n").c_str());
+                            doc = nullptr;
+                        } catch (...) {
+                            doc = nullptr;
+                        }
+
+                        // Secondary fallback: StorageFile
+                        if (!doc) {
+                            try {
+                                auto storageFile = winrt::Windows::Storage::StorageFile::GetFileFromPathAsync(srcPath).get();
+                                if (storageFile) {
+                                    doc = winrt::Windows::Data::Pdf::PdfDocument::LoadFromFileAsync(storageFile).get();
+                                }
+                            } catch (const winrt::hresult_error& ex) {
+                                OutputDebugStringW((L"[LightPDF] Baking StorageFile fallback failed: " + std::wstring(ex.message()) + L"\n").c_str());
+                                doc = nullptr;
+                            } catch (...) {
+                                doc = nullptr;
+                            }
+                        }
+                    }
+
+                    if (!ocrEngines.IsValid()) {
+                        doc = nullptr;
+                        parser.Close();
+                        finishBake(0, L"", L"Windows OCR language pack is not available.");
+                        return;
+                    }
+                    if (!doc) {
+                        parser.Close();
+                        finishBake(0, L"", L"Could not open PDF for OCR rendering.");
+                        return;
+                    }
+
+                    try {
+                        auto page = doc.GetPage(p);
+                        if (page) {
+                            if (pageText.pageWidth <= 0.0f || pageText.pageHeight <= 0.0f) {
+                                auto sz = page.Size();
+                                pageText.pageWidth = sz.Width;
+                                pageText.pageHeight = sz.Height;
+                            }
+                            OcrPageItem pageItem;
+                            pageText.ocrAttempted = true;
+                            pageText.ocrRequestedRotationTurns = rotTurns;
+                            pageText.ocrLangUsed = reqLangByte;
+                            if (ExtractBilingualPageOcr(page, p, pageText.pageWidth, pageText.pageHeight, ocrEngines.arEngine, ocrEngines.enEngine, pageItem, 2.0f, rotTurns)) {
+                                PopulatePageTextFromOcr(pageItem, pageText);
+                                pageText.ocrRequestedRotationTurns = rotTurns;
+                                pageText.ocrLangUsed = reqLangByte;
+                                ocrPages.push_back(std::move(pageItem));
+                            }
+                            if (textCache) {
+                                std::lock_guard<std::mutex> lock(textCache->mutex);
+                                if (p < textCache->pages.size()) {
+                                    textCache->pages[p] = std::make_shared<PdfPageText>(std::move(pageText));
+                                }
+                            }
+                        }
+                    } catch (const winrt::hresult_error& ex) {
+                        OutputDebugStringW((L"[LightPDF] OCR recognition failed: " + std::wstring(ex.message()) + L"\n").c_str());
+                    } catch (const std::exception& ex) {
+                        OutputDebugStringA(("[LightPDF] OCR recognition std::exception: " + std::string(ex.what()) + "\n").c_str());
+                    } catch (...) {}
+                }
             }
 
             PostMessageW(hwnd, WM_APP_BAKE_PDF_PROGRESS, p + 1, totalPages);
         }
 
+        // Release worker handles BEFORE writing output
+        doc = nullptr;
+        parser.Close();
+
         if (m_cancelBakingPdf) {
-            PostMessageW(hwnd, WM_APP_BAKE_PDF_DONE, 2, 0);
+            finishBake(2, L"", L"");
             return;
         }
 
         if (ocrPages.empty()) {
             if (!overwriteOriginal) {
                 bool copyOk = CopyFileW(srcPath.c_str(), targetPath.c_str(), FALSE) != 0;
-                PostMessageW(hwnd, WM_APP_BAKE_PDF_DONE, copyOk ? 3 : 0, 0);
+                finishBake(copyOk ? 3 : 0, L"", copyOk ? L"" : L"Failed to copy PDF to destination.");
             } else {
-                PostMessageW(hwnd, WM_APP_BAKE_PDF_DONE, 3, 1);
+                finishBake(3, L"", L"");
             }
             return;
         }
 
         PostMessageW(hwnd, WM_APP_BAKE_PDF_PROGRESS, 0, totalPages);
 
-        bool ok = PdfSearchableWriter::WriteSearchablePdf(srcPath, targetPath, ocrPages, nullptr);
-        PostMessageW(hwnd, WM_APP_BAKE_PDF_DONE, ok ? 1 : 0, overwriteOriginal ? 1 : 0);
+        std::wstring writeDest = needsUiSwap
+            ? (targetPath + L"." + std::to_wstring(GetCurrentProcessId()) + L"_" + std::to_wstring(GetTickCount64()) + L".baketmp")
+            : targetPath;
+
+        bool ok = PdfSearchableWriter::WriteSearchablePdf(srcPath, writeDest, ocrPages, nullptr);
+        if (!ok) {
+            if (needsUiSwap) DeleteFileW(writeDest.c_str());
+            finishBake(0, L"", L"Failed to write searchable PDF output.");
+            return;
+        }
+        finishBake(1, needsUiSwap ? writeDest : L"", L"");
     });
 }
 
@@ -4997,7 +5268,7 @@ void AppWindow::Render() {
     AboutOverlayRenderInfo aboutInfo;
     aboutInfo.visible = m_showAbout;
     aboutInfo.hoveredId = m_aboutHoveredId;
-    aboutInfo.version = L"v2.9.1";
+    aboutInfo.version = L"v2.9.2";
     aboutInfo.gpuAdapterName = m_renderer.GetGpuAdapterName();
     aboutInfo.dpiScale = m_renderer.GetDpi() / 96.0f;
 
@@ -5022,7 +5293,7 @@ void AppWindow::Render() {
 
     if (pTab && pTab->document.IsLoaded() && pTab->document.GetPageCount() > 0) {
         std::wstring modeStr = L"";
-        if (m_hudToastTime > 0 && (GetTickCount64() - m_hudToastTime < 1500)) {
+        if (m_hudToastTime > 0 && (GetTickCount64() - m_hudToastTime < m_hudToastDurationMs)) {
             modeStr = m_hudToastText;
         } else if (pTab->zoomMode == ZoomMode::FitPage) {
             modeStr = L"Fit Page";
@@ -5892,7 +6163,7 @@ void AppWindow::ToggleAboutOverlay() {
 
 std::wstring AppWindow::BuildSystemDiagnosticsString() {
     std::wstring diag = L"--- LightPDF System Diagnostics ---\r\n";
-    diag += L"Application: LightPDF v2.9.1 (x64 Release)\r\n";
+    diag += L"Application: LightPDF v2.9.2 (x64 Release)\r\n";
     diag += L"Architecture: C++20 / Direct2D 1.1 / Direct3D 11\r\n";
     diag += L"Security: CFG (Guarded), CET Shadow Stack, DEP, ASLR\r\n";
 
@@ -6212,10 +6483,11 @@ void AppWindow::SetToolMode(ToolMode mode) {
     Render();
 }
 
-void AppWindow::ShowToast(const std::wstring& text) {
+void AppWindow::ShowToast(const std::wstring& text, UINT durationMs) {
     m_hudToastText = text;
     m_hudToastTime = GetTickCount64();
-    SetTimer(m_hwnd, 3, 1500, nullptr);
+    m_hudToastDurationMs = (durationMs > 0) ? durationMs : 1500;
+    SetTimer(m_hwnd, 3, m_hudToastDurationMs, nullptr);
 }
 
 std::shared_ptr<PdfPageText> AppWindow::GetOrExtractPageText(DocumentTab* pTab, uint32_t pageIndex) {
@@ -6391,6 +6663,8 @@ void AppWindow::ToggleReadAloud() {
             OcrPageItem ocrItem;
             if (ExtractBilingualPageOcr(page, pTab->currentPage, pSize.width, pSize.height, engines.arEngine, engines.enEngine, ocrItem, 2.0f, pTab->GetPageRotation(pTab->currentPage))) {
                 PopulatePageTextFromOcr(ocrItem, *pageText);
+                pageText->ocrRequestedRotationTurns = pTab->GetPageRotation(pTab->currentPage);
+                pageText->ocrLangUsed = static_cast<uint8_t>(m_settingsController.Get().ocrLanguage);
             }
         }
     }
@@ -6769,10 +7043,22 @@ void AppWindow::HandleContextMenu(POINT ptScreen) {
         data.isPasswordProtected = pTab->document.IsPasswordProtected() || (pTab->parser && pTab->parser->IsEncrypted());
         if (!data.isPasswordProtected && pTab->document.GetPageCount() > 0) {
             auto curPageText = GetOrExtractPageText(pTab, pTab->currentPage);
-            data.hasScannedPages = (!curPageText || !curPageText->hasDigitalText);
+            data.hasScannedPages = (!curPageText || curPageText->NeedsOcrBaking());
             if (!data.hasScannedPages && pTab->currentPage != 0) {
                 auto firstPageText = GetOrExtractPageText(pTab, 0);
-                data.hasScannedPages = (!firstPageText || !firstPageText->hasDigitalText);
+                data.hasScannedPages = (!firstPageText || firstPageText->NeedsOcrBaking());
+            }
+            if (!data.hasScannedPages && pTab->textCache) {
+                std::lock_guard<std::mutex> lock(pTab->textCache->mutex);
+                for (const auto& entry : pTab->textCache->pages) {
+                    if (entry && entry->NeedsOcrBaking()) {
+                        data.hasScannedPages = true;
+                        break;
+                    }
+                }
+            }
+            if (!data.hasScannedPages && m_searchController.GetEngine().HasScannedPages()) {
+                data.hasScannedPages = true;
             }
         }
 
@@ -7035,7 +7321,9 @@ void AppWindow::EvictStaleOcrCacheForTab(DocumentTab* pTab) {
     std::lock_guard<std::mutex> lock(pTab->textCache->mutex);
     for (uint32_t i = 0; i < (uint32_t)pTab->textCache->pages.size(); ++i) {
         const auto& entry = pTab->textCache->pages[i];
-        if (entry && entry->isFromOcr && entry->coordinateRotationTurns != pTab->GetPageRotation(i) &&
+        if (entry && entry->isFromOcr &&
+            entry->ocrRequestedRotationTurns != pTab->GetPageRotation(i) &&
+            entry->coordinateRotationTurns != pTab->GetPageRotation(i) &&
             entry->chars.size() < 200) {
             pTab->textCache->pages[i].reset();
         }

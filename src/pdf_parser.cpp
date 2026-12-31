@@ -479,6 +479,16 @@ static const uint16_t TIMES_WIDTHS[256] = {
 };
 
 float PdfFontInfo::GetCharWidth(uint32_t charCode) const {
+    if (is2Byte || subtype == "Type0" || subtype.find("CID") != std::string::npos) {
+        if (!cidWidths.empty()) {
+            auto it = cidWidths.find(charCode);
+            if (it != cidWidths.end()) {
+                return (it->second >= 0.0f) ? it->second : 0.0f;
+            }
+        }
+        return defaultWidth;
+    }
+
     if (!cidWidths.empty()) {
         auto it = cidWidths.find(charCode);
         if (it != cidWidths.end()) {
@@ -845,10 +855,36 @@ bool PdfParser::ParseXRefStream(size_t offset, std::string& outTrailerDict) {
         if (dEnd == std::string_view::npos) break;
         while (dEnd > dStart && (m_bufferView[dEnd - 1] == '\r' || m_bufferView[dEnd - 1] == '\n')) dEnd--;
 
+        // Bound stream slice using exact /Length token when present (important for uncompressed binary XRef streams)
+        size_t streamByteLen = dEnd - dStart;
+        {
+            size_t searchPos = 0;
+            while ((searchPos = dictStr.find("/Length", searchPos)) != std::string::npos) {
+                size_t afterKey = searchPos + 7;
+                if (afterKey < dictStr.size()) {
+                    char nextCh = dictStr[afterKey];
+                    if (nextCh == ' ' || nextCh == '\t' || nextCh == '\r' || nextCh == '\n') {
+                        char* lenEnd = nullptr;
+                        unsigned long long lenVal = strtoull(dictStr.c_str() + afterKey, &lenEnd, 10);
+                        if (lenEnd != dictStr.c_str() + afterKey && lenVal > 0 && dStart + (size_t)lenVal <= dEnd) {
+                            streamByteLen = (size_t)lenVal;
+                        }
+                        break;
+                    }
+                }
+                searchPos = afterKey;
+            }
+        }
+
         std::vector<uint8_t> decomp;
         const uint8_t* pRawBuf = reinterpret_cast<const uint8_t*>(m_bufferView.data());
-        if (!InflateStream(pRawBuf + dStart, dEnd - dStart, decomp)) {
-            break;
+        bool isFlate = (dictStr.find("/FlateDecode") != std::string::npos);
+        if (isFlate) {
+            if (!InflateStream(pRawBuf + dStart, streamByteLen, decomp)) {
+                break;
+            }
+        } else {
+            decomp.assign(pRawBuf + dStart, pRawBuf + dStart + streamByteLen);
         }
 
         // Decode predictor if present
@@ -1095,6 +1131,7 @@ bool PdfParser::Load(const std::wstring& filePath) {
                 if (p + 4 <= fileSize && m_bufferView.compare(p, 4, "xref") == 0) {
                     ParseClassicXRef(p, trailerDict);
                 } else if (p < fileSize && m_bufferView[p] >= '0' && m_bufferView[p] <= '9') {
+                    m_usesXRefStream = true;
                     ParseXRefStream(p, trailerDict);
                 }
             }
@@ -1256,6 +1293,7 @@ void PdfParser::Close() {
     m_bufferView = {};
     m_pdfVersion = "1.4";
     m_isEncrypted = false;
+    m_usesXRefStream = false;
     m_rootObjNum = 0;
     m_infoObjNum = 0;
     m_startXrefOffset = 0;
@@ -3701,20 +3739,33 @@ void PdfParser::ParseContentStream(
 
             float riseX = gs.textRise * tm.c;
             float riseY = gs.textRise * tm.d;
-            float userX0 = 0.0f, userY0 = 0.0f;
-            float userX1 = 0.0f, userY1 = 0.0f;
-            gs.ctm.Transform(curX + riseX, curY + riseY, userX0, userY0);
-            gs.ctm.Transform(curX + glyphSpan * tm.a + riseX, curY + glyphSpan * tm.b + riseY, userX1, userY1);
+            const float asc = gs.fontSize * 0.88f;
+            const float desc = gs.fontSize * 0.22f;
 
-            float dipX0 = (userX0 - cropX0) * PDF_POINT_TO_DIP;
-            float dipX1 = (userX1 - cropX0) * PDF_POINT_TO_DIP;
-            float baselineY = (cropH - (userY0 - cropY0)) * PDF_POINT_TO_DIP;
-            float dipH = glyphH * PDF_POINT_TO_DIP;
+            const float tx0 = curX + riseX;
+            const float ty0 = curY + riseY;
+            const float spanX = glyphSpan * tm.a;
+            const float spanY = glyphSpan * tm.b;
+            const float ascX = asc * tm.c;
+            const float ascY = asc * tm.d;
+            const float descX = -desc * tm.c;
+            const float descY = -desc * tm.d;
 
-            float left = (std::min)(dipX0, dipX1);
-            float right = (std::max)(dipX0, dipX1);
-            float top = baselineY - dipH * 0.88f;
-            float bottom = baselineY + dipH * 0.22f;
+            float ux[4] = { 0.0f }, uy[4] = { 0.0f };
+            gs.ctm.Transform(tx0 + descX, ty0 + descY, ux[0], uy[0]);
+            gs.ctm.Transform(tx0 + spanX + descX, ty0 + spanY + descY, ux[1], uy[1]);
+            gs.ctm.Transform(tx0 + ascX, ty0 + ascY, ux[2], uy[2]);
+            gs.ctm.Transform(tx0 + spanX + ascX, ty0 + spanY + ascY, ux[3], uy[3]);
+
+            float left = 1e9f, right = -1e9f, top = 1e9f, bottom = -1e9f;
+            for (int cIdx = 0; cIdx < 4; ++cIdx) {
+                float dx = (ux[cIdx] - cropX0) * PDF_POINT_TO_DIP;
+                float dy = (cropH - (uy[cIdx] - cropY0)) * PDF_POINT_TO_DIP;
+                left = (std::min)(left, dx);
+                right = (std::max)(right, dx);
+                top = (std::min)(top, dy);
+                bottom = (std::max)(bottom, dy);
+            }
 
             // Handle PDF /Rotate page orientation
             D2D1_RECT_F charRect;

@@ -123,6 +123,9 @@ public:
      */
     void StartSearch(HWND hwnd, DocumentTab* pTab);
 
+    /// @brief Cancels any in-progress background search worker without clearing the current query.
+    void CancelSearch() { m_searchEngine.Cancel(); }
+
     /// @brief Navigates to next match in document.
     bool NextMatch();
 

@@ -99,7 +99,9 @@ std::shared_ptr<PdfPageText> SelectionController::GetOrExtractPageText(DocumentT
         std::lock_guard<std::mutex> lock(pTab->textCache->mutex);
         if (pageIndex < pTab->textCache->pages.size() && pTab->textCache->pages[pageIndex]) {
             const auto& cached = pTab->textCache->pages[pageIndex];
-            if (!cached->isFromOcr || cached->coordinateRotationTurns == pTab->GetPageRotation(pageIndex) ||
+            if (!cached->isFromOcr ||
+                cached->ocrRequestedRotationTurns == pTab->GetPageRotation(pageIndex) ||
+                cached->coordinateRotationTurns == pTab->GetPageRotation(pageIndex) ||
                 cached->chars.size() >= 200) {
                 return cached;
             }

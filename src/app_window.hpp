@@ -130,8 +130,22 @@ private:
     void PromptSaveSearchablePdf(bool forceSaveAs = false);
     void PromptSaveDecryptedPdf();
     bool DoesDocumentNeedOcr(DocumentTab* pTab);
+    /// @brief Finds the index of an open tab displaying the given canonical file path.
+    /// @param path File path to search for across open tabs.
+    /// @return 0-based tab index if found, or -1 if not currently open.
+    int FindTabIndexByPath(const std::wstring& path) const;
+    /// @brief Reloads the specified open tab from a file path while preserving view state.
+    /// @param tabIndex 0-based index of the tab to reload.
+    /// @param targetPath File path to load into the tab.
+    /// @param password Optional unlock password for encrypted PDFs.
+    /// @return true if the tab was reloaded successfully; false otherwise.
+    bool ReloadTabToFile(size_t tabIndex, const std::wstring& targetPath, const std::wstring& password = L"");
     bool ReloadOrSwitchActiveTabToFile(const std::wstring& targetPath, const std::wstring& password = L"");
-    void StartBakingSearchablePdf(const std::wstring& targetPath, bool overwriteOriginal);
+    /// @brief Starts background searchable PDF OCR baking, staging to a temp file when overwriting an open document.
+    /// @param srcPath Source PDF file path.
+    /// @param targetPath Final destination PDF file path.
+    /// @param overwriteOriginal True when updating the source file in place.
+    void StartBakingSearchablePdf(const std::wstring& srcPath, const std::wstring& targetPath, bool overwriteOriginal);
     void CancelBakingSearchablePdf();
     void Render();
     void UpdateTitle();
@@ -219,7 +233,10 @@ private:
     OptionsOverlayRenderInfo GetOptionsInfo() const;
 
     void SetToolMode(ToolMode mode);
-    void ShowToast(const std::wstring& text);
+    /// @brief Displays a transient HUD toast message for the requested duration.
+    /// @param text Message text to display.
+    /// @param durationMs Display duration in milliseconds (defaults to 1500 ms).
+    void ShowToast(const std::wstring& text, UINT durationMs = 1500);
     void ToggleReadAloud();
     void StopReadAloud();
     std::shared_ptr<PdfPageText> GetOrExtractPageText(DocumentTab* pTab, uint32_t pageIndex);
@@ -286,7 +303,11 @@ private:
     bool HandleModalMouseDown(UINT msg, POINT pt, float dipScale, float dipX, float dipY);
 
     void EnqueueOpenFile(const std::wstring& path);
-    void EnqueueBakePdf(const std::wstring& targetPath, bool overwriteOriginal);
+    /// @brief Queues a searchable PDF baking request onto the UI thread.
+    /// @param srcPath Source PDF file path.
+    /// @param targetPath Destination PDF file path.
+    /// @param overwriteOriginal True when updating the source file in place.
+    void EnqueueBakePdf(const std::wstring& srcPath, const std::wstring& targetPath, bool overwriteOriginal);
 
     DocumentTab* GetActiveTab() {
         return m_tabController.GetActiveTab();
@@ -372,6 +393,7 @@ private:
     // Tool Mode & Toast Feedback
     ToolMode m_toolMode = ToolMode::TextSelect;
     uint64_t m_hudToastTime = 0;
+    UINT m_hudToastDurationMs = 1500;
     std::wstring m_hudToastText;
 
     // Password Prompt Modal state
@@ -439,23 +461,57 @@ private:
     std::mutex m_pendingOpenFilesMutex;
     std::vector<std::wstring> m_pendingOpenFiles;
 
-    /// @brief Target file and overwrite parameters for background searchable PDF baking.
+    /// @brief Source, target, and overwrite parameters for background searchable PDF baking.
     struct PendingBakeRequest {
-        std::wstring targetPath;
-        bool overwriteOriginal = false;
+        std::wstring srcPath;           ///< Original source PDF path
+        std::wstring targetPath;        ///< Final destination PDF path
+        bool overwriteOriginal = false; ///< True if updating the source file in place
     };
     std::mutex m_pendingBakeMutex;
     std::vector<PendingBakeRequest> m_pendingBakes;
-    std::wstring m_activeBakeTargetPath;
+
+    /// @brief Result payload passed from the background OCR baking thread to the UI thread.
+    struct BakeCompletionResult {
+        int status = 0;                 ///< 1 = success, 0 = error, 2 = cancelled, 3 = already digital
+        bool overwriteOriginal = false; ///< True if updating the source file in place
+        std::wstring srcPath;           ///< Original source file path
+        std::wstring targetPath;        ///< Final destination PDF path
+        std::wstring stagingPath;       ///< Temporary staged PDF path awaiting UI-thread atomic swap
+        std::wstring errorDetail;       ///< Human-readable failure reason when status == 0
+    };
+    std::mutex m_bakeCompletionMutex;
+    BakeCompletionResult m_bakeCompletion;
 
     /// @brief Background save/export completion result queued to main UI thread.
     struct PendingSaveCompletion {
-        bool success = false;
-        std::wstring targetPath;
-        std::wstring password;
-        std::wstring toastMessage;
+        bool success = false;           ///< True if the write or staging step succeeded
+        std::wstring targetPath;        ///< Final destination PDF path
+        std::wstring password;          ///< Password to use when reopening the saved file
+        std::wstring toastMessage;      ///< User-facing status notification
+        bool overwriteOriginal = false; ///< True if atomically replacing an open source file
+        std::wstring srcPath;           ///< Original source PDF path
+        std::wstring stagingPath;       ///< Temporary staged file awaiting UI-thread atomic swap
+        std::wstring origPassword;      ///< Original unlock password for rollback if swap fails
     };
     std::mutex m_pendingSaveDoneMutex;
     std::vector<PendingSaveCompletion> m_pendingSaveCompletions;
-    void EnqueueSaveDone(bool success, const std::wstring& targetPath, const std::wstring& password, const std::wstring& toastMessage);
+    /// @brief Queues a save/export completion notification onto the UI thread.
+    /// @param success True if saving/staging succeeded.
+    /// @param targetPath Final destination path.
+    /// @param password Password to use when reloading the destination path.
+    /// @param toastMessage Message displayed in the HUD toast.
+    /// @param overwriteOriginal True if swapping over an open source file.
+    /// @param srcPath Original source file path.
+    /// @param stagingPath Temporary staged file path awaiting UI-thread swap.
+    /// @param origPassword Original password to restore if an in-place swap fails.
+    void EnqueueSaveDone(
+        bool success,
+        const std::wstring& targetPath,
+        const std::wstring& password,
+        const std::wstring& toastMessage,
+        bool overwriteOriginal = false,
+        const std::wstring& srcPath = L"",
+        const std::wstring& stagingPath = L"",
+        const std::wstring& origPassword = L""
+    );
 };
